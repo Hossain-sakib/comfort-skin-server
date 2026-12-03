@@ -31,6 +31,16 @@ Use the suffix `@comfort-skin.demo`. For wholesale, sign in as an applicant, sub
 
 The seed is for local or private demos and refuses to run with `NODE_ENV=production`. It creates two marked demo styles, variant stock, sample campaigns and discount `DEMO10`. Re-running it preserves existing SKU stock and account passwords. Generated imagery and the catalog specifications need merchandise approval before use with real customers.
 
+## Review the photographed catalog locally
+
+```sh
+DATABASE_PATH=./data/catalog-review.sqlite npm run seed:catalog-drafts
+```
+
+This optional command creates 26 inactive men’s trunk listings based on the photographed colors and waistband designs, with brand collections for Jockey, Tommy Hilfiger, and Calvin Klein. The drafts start without photos or sellable variants. Re-running the command preserves staff edits, including changes to draft names and URL slugs. It is disabled in production.
+
+Point the local API at the same database and use an administrator, inventory, or marketing account to review the drafts under **Catalog → Products**. For a fresh review database, create its first administrator with `npm run admin:create` using the same `DATABASE_PATH`. Add verified photos and merchandise details before activating the category, any brand collections you want public, and the applicable products and variants.
+
 ## Environment
 
 | Variable | Purpose |

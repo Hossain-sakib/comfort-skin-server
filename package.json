@@ -14,6 +14,7 @@
     "lint": "eslint .",
     "migrate": "node --env-file-if-exists=.env --experimental-strip-types src/migrate.ts",
     "seed": "node --env-file-if-exists=.env --experimental-strip-types src/seed.ts",
+    "seed:catalog-drafts": "node --env-file-if-exists=.env --experimental-strip-types src/seed-catalog-drafts.ts",
     "test": "node --experimental-strip-types --test test/*.test.mjs",
     "admin:create": "node --env-file-if-exists=.env --experimental-strip-types src/admin-create.ts"
   },

@@ -51,10 +51,10 @@ export function seedDemo(db: DatabaseSync, password: string) {
     const collectionId = requiredId(db, 'SELECT id FROM collections WHERE slug = ?', 'everyday-essentials');
     const locationId = requiredId(db, 'SELECT id FROM locations WHERE code = ?', 'DHAKA');
     for (const style of styles) {
-      const images = ['front', 'back', 'detail', 'model'].map((angle) => ({
+      const images = ['front', 'back', 'detail'].map((angle) => ({
         src: `/media/${style.media}-${angle}.webp`,
         alt: angle === 'detail' ? `Waistband and stitch detail on the black ${style.name}`
-          : angle === 'model' ? `Adult model wearing the black ${style.name}` : `Black ${style.name}, ${angle} view`,
+          : `Black ${style.name}, ${angle} view`,
       }));
       run(db, `INSERT OR IGNORE INTO products
         (category_id, slug, name, description, product_type, fabric, care, size_guide, images, featured, demo)
@@ -78,14 +78,14 @@ export function seedDemo(db: DatabaseSync, password: string) {
     }
     if (!one(db, 'SELECT 1 FROM banners LIMIT 1')) {
       const demoBanners = [
-        ['hero', null, 'Everyday starts here.', 'Underwear designed for the daily rotation.', 'Shop underwear', '/shop', 'hero', 'Two adult models in monochrome studio lighting', 'published', 10],
-        ['hero', null, 'Meet Comfort Skin.', 'Find your everyday first layer.', 'View the collection', '/shop', 'launch', 'Monochrome underwear launch campaign', 'draft', 20],
-        ['collection', collectionId, 'Made for the weekly rotation.', 'Choose a single pair or a three-pack.', 'Shop multipacks', '/shop', 'multipack', 'Folded Comfort Skin multipack garments', 'published', 10],
-        ['wholesale', null, 'Stock Comfort Skin.', 'Apply for trade pricing and bulk ordering.', 'Apply for wholesale', '/wholesale/apply', 'wholesale', 'Monochrome wholesale campaign for Comfort Skin', 'published', 10],
+        ['hero', null, 'Everyday starts here.', 'Men’s underwear in two everyday fits.', 'Shop underwear', '/shop', 'published', 10],
+        ['hero', null, 'Meet Comfort Skin.', 'Explore our men’s underwear.', 'View the collection', '/shop', 'draft', 20],
+        ['collection', collectionId, 'Made for the weekly rotation.', 'Choose a single pair or a three-pack.', 'Shop multipacks', '/shop', 'published', 10],
+        ['wholesale', null, 'Stock Comfort Skin.', 'Apply for trade pricing and bulk ordering.', 'Apply for wholesale', '/wholesale/apply', 'published', 10],
       ] as const;
-      for (const [placement, collection, headline, body, cta, destination, media, alt, status, priority] of demoBanners) {
-        run(db, `INSERT INTO banners (placement,collection_id,headline,body,cta,destination,desktop_image,mobile_image,alt,status,priority)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?)`, placement, collection, headline, body, cta, destination, `/media/${media}.webp`, `/media/${media}-mobile.webp`, alt, status, priority);
+      for (const [placement, collection, headline, body, cta, destination, status, priority] of demoBanners) {
+        run(db, `INSERT INTO banners (placement,collection_id,headline,body,cta,destination,status,priority)
+          VALUES (?,?,?,?,?,?,?,?)`, placement, collection, headline, body, cta, destination, status, priority);
       }
     }
     run(db, "INSERT OR IGNORE INTO discounts (code,kind,value,redemption_limit) VALUES ('DEMO10','percent',10,100)");
