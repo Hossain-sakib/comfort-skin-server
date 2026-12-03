@@ -1,0 +1,413 @@
+import { Router } from 'express'
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import { z } from 'zod'
+import { requireRoles } from './auth.ts'
+import { audit, HttpError, run, transaction } from './db.ts'
+import { changeStock, getOrder } from './commerce.ts'
+import { id, money, optionalText, parsePatch, quantity, record, requestKey, rowJson, shortText, sku, slug, uniqueVariants } from './backoffice-utils.ts'
+import type { Row } from './backoffice-utils.ts'
+
+const categoryInput = z.object({
+  name: shortText, slug, description: optionalText, active: z.boolean().default(true),
+})
+const imageSource = z.string().max(1_000).refine(value => /^\/(?:media|api\/media)\/[\w./-]+$/.test(value) && !value.includes('..'))
+const productInput = categoryInput.extend({
+  categoryId: id,
+  productType: shortText.default('underwear'),
+  fabric: optionalText,
+  care: optionalText,
+  sizeGuide: z.string().max(4_000).default(''),
+  images: z.array(z.object({ src: imageSource, alt: shortText })).max(20).default([]),
+  featured: z.boolean().default(false),
+  demo: z.boolean().default(false),
+  collectionIds: z.array(id).max(30).default([]),
+})
+const variantInput = z.object({
+  productId: id, sku, color: shortText, size: shortText,
+  packSize: quantity.default(1), price: money, active: z.boolean().default(true),
+})
+const locationInput = z.object({
+  code: sku, name: shortText, lowStockThreshold: z.number().int().min(0).max(10_000).default(5),
+  active: z.boolean().default(true),
+})
+const supplierInput = z.object({
+  name: shortText, contactName: z.string().trim().max(160).default(''),
+  email: z.union([z.email().max(254), z.literal('')]).default(''),
+  phone: z.string().trim().max(24).default(''), notes: optionalText, active: z.boolean().default(true),
+})
+const purchaseInput = z.object({
+  supplierId: id, locationId: id, note: optionalText,
+  items: z.array(z.object({ variantId: id, quantity, unitCost: money })).min(1).max(100),
+})
+const receiptInput = z.object({
+  items: z.array(z.object({ variantId: id, quantity })).min(1).max(100),
+})
+const adjustmentInput = z.object({
+  variantId: id, locationId: id,
+  delta: z.number().int().min(-10_000).max(10_000).refine(value => value !== 0),
+  reason: shortText,
+})
+const roles = ['admin', 'inventory', 'orders', 'finance', 'marketing', 'customer'] as const
+const userInput = z.object({ role: z.enum(roles).optional(), active: z.boolean().optional() })
+
+function productDetails(db: DatabaseSync, row: Row) {
+  return {
+    ...rowJson(row),
+    images: JSON.parse(String(row.images)),
+    collectionIds: db.prepare('SELECT collection_id FROM product_collections WHERE product_id = ? ORDER BY collection_id').all(Number(row.id))
+      .map(link => Number(link.collection_id)),
+  }
+}
+
+function purchaseDetails(db: DatabaseSync, row: Row) {
+  const items = db.prepare(`
+    SELECT i.*, v.sku, p.name AS product_name FROM purchase_order_items i
+    JOIN variants v ON v.id = i.variant_id JOIN products p ON p.id = v.product_id
+    WHERE purchase_order_id = ? ORDER BY i.id
+  `).all(Number(row.id)).map(rowJson)
+  return { ...rowJson(row), items }
+}
+
+function column(key: string) {
+  return key.replace(/[A-Z]/g, letter => '_' + letter.toLowerCase())
+}
+
+function sqlValue(value: unknown): SQLInputValue {
+  if (typeof value === 'boolean') return Number(value)
+  if (typeof value === 'string' || typeof value === 'number' || value === null) return value
+  return JSON.stringify(value)
+}
+
+function saveRecord(db: DatabaseSync, table: string, values: Record<string, unknown>, entityId?: number) {
+  const pairs = Object.entries(values).filter(([, value]) => value !== undefined)
+  if (pairs.length === 0) {
+    if (entityId) return entityId
+    throw new HttpError(400, 'No values to save')
+  }
+  const columns = pairs.map(([key]) => column(key))
+  const params = pairs.map(([, value]) => sqlValue(value))
+  if (entityId) {
+    run(db, `UPDATE ${table} SET ${columns.map(name => name + ' = ?').join(', ')} WHERE id = ?`, ...params, entityId)
+    return entityId
+  }
+  return Number(run(db, `INSERT INTO ${table} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`, ...params).lastInsertRowid)
+}
+
+const inventorySql = `
+  SELECT s.variant_id, s.location_id, v.sku, v.color, v.size, v.pack_size,
+         p.name AS product_name, l.name AS location, l.low_stock_threshold,
+         s.on_hand, s.reserved, s.on_hand - s.reserved AS available
+  FROM stock s JOIN variants v ON v.id = s.variant_id
+  JOIN products p ON p.id = v.product_id JOIN locations l ON l.id = s.location_id
+`
+const movementSql = `
+  SELECT m.*, v.sku, l.name AS location, u.name AS actor
+  FROM stock_movements m JOIN variants v ON v.id = m.variant_id
+  JOIN locations l ON l.id = m.location_id LEFT JOIN users u ON u.id = m.actor_id
+`
+const paidSql = `
+  SELECT o.id, o.code, o.channel, o.status, o.payment_method, o.payment_status, o.total,
+         o.created_at, o.customer_name, o.email,
+         COALESCE(SUM(CASE WHEN e.kind = 'collect' THEN e.amount ELSE -e.amount END), 0) AS paid
+  FROM orders o LEFT JOIN payment_events e ON e.order_id = o.id
+`
+const reportSql = {
+  sales: paidSql + ' GROUP BY o.id ORDER BY o.id DESC',
+  inventory: inventorySql + ' ORDER BY p.name, v.sku, l.name',
+  wholesale: paidSql + " WHERE o.channel = 'wholesale' GROUP BY o.id ORDER BY o.id DESC",
+  // A refund reduces net collection without recreating the original debt.
+  receivables: paidSql + " WHERE o.payment_status = 'pending' AND o.status NOT IN ('cancelled','expired','returned') GROUP BY o.id HAVING o.total > paid ORDER BY o.id DESC",
+}
+const reportType = z.enum(['sales', 'inventory', 'wholesale', 'receivables'])
+const reportColumns = {
+  sales: ['code', 'channel', 'status', 'paymentMethod', 'paymentStatus', 'total', 'paid', 'createdAt', 'customerName', 'email'],
+  inventory: ['sku', 'productName', 'color', 'size', 'packSize', 'location', 'onHand', 'reserved', 'available', 'lowStockThreshold'],
+  wholesale: ['code', 'status', 'paymentMethod', 'paymentStatus', 'total', 'paid', 'createdAt', 'customerName', 'email'],
+  receivables: ['code', 'channel', 'status', 'paymentMethod', 'total', 'paid', 'balance', 'createdAt', 'customerName', 'email'],
+}
+function csvValue(value: unknown) {
+  if (typeof value === 'number') return String(value)
+  const cell = String(value ?? '')
+  const safeCell = /^\s*[=+\-@]/.test(cell) || /^[\t\r\n]/.test(cell) ? "'" + cell : cell
+  return '"' + safeCell.replaceAll('"', '""') + '"'
+}
+
+export function createBackofficeRouter(db: DatabaseSync) {
+  const router = Router()
+  const catalogStaff = requireRoles('admin', 'inventory', 'marketing')
+  const inventoryStaff = requireRoles('admin', 'inventory')
+  const stockReaders = requireRoles('admin', 'inventory', 'orders')
+  const orderReaders = requireRoles('admin', 'orders', 'finance')
+  const administrator = requireRoles('admin')
+  const staff = requireRoles('admin', 'inventory', 'orders', 'finance', 'marketing')
+
+  const resourceRoutes = [
+    { route: 'categories', table: 'categories', schema: categoryInput, read: catalogStaff, write: catalogStaff },
+    { route: 'collections', table: 'collections', schema: categoryInput, read: catalogStaff, write: catalogStaff },
+    { route: 'products', table: 'products', schema: productInput, read: catalogStaff, write: catalogStaff },
+    { route: 'variants', table: 'variants', schema: variantInput, read: staff, write: inventoryStaff },
+    { route: 'locations', table: 'locations', schema: locationInput, read: stockReaders, write: inventoryStaff },
+    { route: 'suppliers', table: 'suppliers', schema: supplierInput, read: inventoryStaff, write: inventoryStaff },
+  ] as const
+  for (const { route, table, schema, read, write } of resourceRoutes) {
+    function output(row: Row) {
+      return table === 'products' ? productDetails(db, row) : rowJson(row)
+    }
+    function save(data: Record<string, unknown>, actorId: number, entityId?: number) {
+      return transaction(db, () => {
+        const existing = entityId ? record(db, table, entityId) : null
+        const { collectionIds, ...values } = data
+        if (table === 'locations' && entityId && values.active === false && db.prepare(
+          'SELECT 1 FROM stock WHERE location_id = ? AND (on_hand > 0 OR reserved > 0) LIMIT 1',
+        ).get(entityId)) throw new HttpError(409, 'Move all stock out before disabling this location')
+        if (table === 'variants' && existing && values.productId && existing.product_id !== values.productId) {
+          throw new HttpError(409, 'An existing SKU cannot move to a different product')
+        }
+        const saved = saveRecord(db, table, values, entityId)
+        if (table === 'products' && Array.isArray(collectionIds)) {
+          run(db, 'DELETE FROM product_collections WHERE product_id = ?', saved)
+          for (const collectionId of new Set(collectionIds as number[])) {
+            run(db, 'INSERT INTO product_collections (product_id, collection_id) VALUES (?, ?)', saved, collectionId)
+          }
+        }
+        audit(db, { actorId, action: entityId ? 'update' : 'create', entity: route, entityId: saved, details: data })
+        return output(record(db, table, saved))
+      })
+    }
+    router.get(`/admin/${route}`, read, (_req, res) => {
+      res.json(db.prepare(`SELECT * FROM ${table} ORDER BY id DESC`).all().map(output))
+    })
+    router.get(`/admin/${route}/:id`, read, (req, res) => {
+      res.json(output(record(db, table, id.parse(req.params.id))))
+    })
+    router.post(`/admin/${route}`, write, (req, res) => {
+      res.status(201).json(save(schema.parse(req.body), req.user!.id))
+    })
+    router.patch(`/admin/${route}/:id`, write, (req, res) => {
+      res.json(save(parsePatch<z.ZodRawShape>(schema, req.body), req.user!.id, id.parse(req.params.id)))
+    })
+  }
+
+  router.get('/admin/purchase-orders', inventoryStaff, (_req, res) => {
+    res.json(db.prepare(`
+      SELECT po.*, s.name AS supplier, l.name AS location FROM purchase_orders po
+      JOIN suppliers s ON s.id = po.supplier_id JOIN locations l ON l.id = po.location_id ORDER BY po.id DESC
+    `).all().map(row => purchaseDetails(db, row)))
+  })
+  router.get('/admin/purchase-orders/:id', inventoryStaff, (req, res) => {
+    res.json(purchaseDetails(db, record(db, 'purchase_orders', id.parse(req.params.id))))
+  })
+  router.post('/admin/purchase-orders', inventoryStaff, (req, res) => {
+    const input = purchaseInput.parse(req.body)
+    uniqueVariants(input.items)
+    const actorId = req.user!.id
+    const purchase = transaction(db, () => {
+      if (!record(db, 'suppliers', input.supplierId).active || !record(db, 'locations', input.locationId).active) {
+        throw new HttpError(409, 'Supplier and receiving location must be active')
+      }
+      const purchaseId = Number(run(db, 'INSERT INTO purchase_orders (supplier_id, location_id, note, created_by) VALUES (?, ?, ?, ?)',
+        input.supplierId, input.locationId, input.note, actorId).lastInsertRowid)
+      for (const item of input.items) {
+        if (!record(db, 'variants', item.variantId).active) throw new HttpError(409, 'A purchase item is inactive')
+        run(db, 'INSERT INTO purchase_order_items (purchase_order_id, variant_id, quantity, unit_cost) VALUES (?, ?, ?, ?)',
+          purchaseId, item.variantId, item.quantity, item.unitCost)
+      }
+      audit(db, { actorId, action: 'create', entity: 'purchase_order', entityId: purchaseId, details: input })
+      return purchaseDetails(db, record(db, 'purchase_orders', purchaseId))
+    })
+    res.status(201).json(purchase)
+  })
+  router.post('/admin/purchase-orders/:id/receive', inventoryStaff, (req, res) => {
+    const purchaseId = id.parse(req.params.id)
+    const { items } = receiptInput.parse(req.body)
+    uniqueVariants(items)
+    items.sort((a, b) => a.variantId - b.variantId)
+    const actorId = req.user!.id
+    const key = requestKey(req)
+    const inputJson = JSON.stringify(items)
+    res.json(transaction(db, () => {
+      const purchase = record(db, 'purchase_orders', purchaseId)
+      const receipt = db.prepare('SELECT input_json FROM purchase_receipts WHERE purchase_order_id = ? AND request_key = ?').get(purchaseId, key)
+      if (receipt) {
+        if (receipt.input_json !== inputJson) throw new HttpError(409, 'Idempotency key is already used for a different receipt')
+        return purchaseDetails(db, purchase)
+      }
+      if (purchase.status !== 'open' && purchase.status !== 'partial') throw new HttpError(409, 'Purchase order cannot receive stock')
+      const locationId = Number(purchase.location_id)
+      if (!record(db, 'locations', locationId).active) throw new HttpError(409, 'Receiving location is inactive')
+      for (const { variantId, quantity: amount } of items) {
+        const line = db.prepare('SELECT * FROM purchase_order_items WHERE purchase_order_id = ? AND variant_id = ?').get(purchaseId, variantId)
+        if (!line || Number(line.received) + amount > Number(line.quantity)) {
+          throw new HttpError(409, 'Receipt exceeds the remaining purchase quantity')
+        }
+        run(db, 'UPDATE purchase_order_items SET received = received + ? WHERE id = ?', amount, Number(line.id))
+        changeStock(db, { actorId, variantId, locationId, onHandDelta: amount, reservedDelta: 0, reason: `purchase_receipt:${purchaseId}` })
+      }
+      const partial = db.prepare('SELECT 1 FROM purchase_order_items WHERE purchase_order_id = ? AND received < quantity LIMIT 1').get(purchaseId)
+      run(db, 'UPDATE purchase_orders SET status = ? WHERE id = ?', partial ? 'partial' : 'received', purchaseId)
+      run(db, 'INSERT INTO purchase_receipts (purchase_order_id, request_key, input_json, created_by) VALUES (?, ?, ?, ?)', purchaseId, key, inputJson, actorId)
+      audit(db, { actorId, action: 'receive', entity: 'purchase_order', entityId: purchaseId, details: { items } })
+      return purchaseDetails(db, record(db, 'purchase_orders', purchaseId))
+    }))
+  })
+  router.post('/admin/purchase-orders/:id/cancel', inventoryStaff, (req, res) => {
+    const purchaseId = id.parse(req.params.id)
+    res.json(transaction(db, () => {
+      const purchase = record(db, 'purchase_orders', purchaseId)
+      if (purchase.status === 'received') throw new HttpError(409, 'A received purchase order cannot be cancelled')
+      if (purchase.status !== 'cancelled') {
+        run(db, "UPDATE purchase_orders SET status = 'cancelled' WHERE id = ?", purchaseId)
+        audit(db, { actorId: req.user!.id, action: 'cancel', entity: 'purchase_order', entityId: purchaseId })
+      }
+      return purchaseDetails(db, record(db, 'purchase_orders', purchaseId))
+    }))
+  })
+
+  router.get('/admin/inventory', stockReaders, (_req, res) => {
+    res.json(db.prepare(inventorySql + ' ORDER BY p.name, v.sku, l.name').all().map(rowJson))
+  })
+  router.get('/admin/low-stock', stockReaders, (_req, res) => {
+    res.json(db.prepare(`
+      SELECT v.id AS variant_id, l.id AS location_id, v.sku, v.color, v.size, v.pack_size, p.name AS product_name,
+             l.name AS location, l.low_stock_threshold, COALESCE(s.on_hand, 0) AS on_hand, COALESCE(s.reserved, 0) AS reserved,
+             COALESCE(s.on_hand - s.reserved, 0) AS available
+      FROM variants v JOIN products p ON p.id = v.product_id CROSS JOIN locations l
+      LEFT JOIN stock s ON s.variant_id = v.id AND s.location_id = l.id
+      WHERE l.active = 1 AND v.active = 1 AND p.active = 1 AND COALESCE(s.on_hand - s.reserved, 0) <= l.low_stock_threshold
+      ORDER BY available, v.sku, l.name
+    `).all().map(rowJson))
+  })
+  router.get('/admin/stock-movements', inventoryStaff, (_req, res) => {
+    res.json(db.prepare(movementSql + ' ORDER BY m.id DESC LIMIT 500').all().map(rowJson))
+  })
+  router.post('/admin/inventory/adjust', inventoryStaff, (req, res) => {
+    const input = adjustmentInput.parse(req.body)
+    const key = requestKey(req)
+    const actorId = req.user!.id
+    const inputJson = JSON.stringify(input)
+    res.json(transaction(db, () => {
+      const existing = db.prepare('SELECT * FROM stock_adjustments WHERE request_key = ?').get(key)
+      if (existing) {
+        if (existing.input_json !== inputJson) throw new HttpError(409, 'Idempotency key is already used for a different adjustment')
+        return rowJson(record(db, 'stock_movements', Number(existing.movement_id)))
+      }
+      if (!record(db, 'locations', input.locationId).active) throw new HttpError(409, 'Stock location is inactive')
+      record(db, 'variants', input.variantId)
+      changeStock(db, { actorId, variantId: input.variantId, locationId: input.locationId, onHandDelta: input.delta, reservedDelta: 0, reason: input.reason })
+      const movement = db.prepare('SELECT * FROM stock_movements WHERE variant_id = ? AND location_id = ? ORDER BY id DESC LIMIT 1')
+        .get(input.variantId, input.locationId)
+      if (!movement) throw new Error('Expected a stock movement for the adjustment')
+      run(db, 'INSERT INTO stock_adjustments (request_key, input_json, movement_id) VALUES (?, ?, ?)', key, inputJson, Number(movement.id))
+      audit(db, { actorId, action: 'adjust', entity: 'stock', entityId: movement.id as number, details: input })
+      return rowJson(movement)
+    }))
+  })
+
+  router.get('/admin/orders', orderReaders, (_req, res) => {
+    res.json(db.prepare(paidSql + ' GROUP BY o.id ORDER BY o.id DESC LIMIT 500').all().map(rowJson))
+  })
+  router.get('/admin/orders/:id', orderReaders, (req, res) => {
+    res.json(getOrder(db, id.parse(req.params.id)))
+  })
+  router.get('/admin/orders/:id/invoice', orderReaders, (req, res) => {
+    const order = getOrder(db, id.parse(req.params.id))
+    res.json({ ...order, invoiceNumber: order.code, currency: 'BDT' })
+  })
+  router.get('/admin/customers', orderReaders, (_req, res) => {
+    res.json(db.prepare(`
+      SELECT u.id, u.email, u.name, u.active, COUNT(o.id) AS order_count,
+             COALESCE(SUM(o.total), 0) AS order_total, MAX(o.created_at) AS last_order_at
+      FROM users u LEFT JOIN orders o ON lower(o.email) = lower(u.email) WHERE u.role = 'customer' GROUP BY u.id
+      UNION ALL
+      SELECT NULL, o.email, MAX(o.customer_name), 1, COUNT(*), SUM(o.total), MAX(o.created_at)
+      FROM orders o LEFT JOIN users u ON lower(u.email) = lower(o.email) WHERE u.id IS NULL GROUP BY lower(o.email)
+      ORDER BY last_order_at DESC
+    `).all().map(rowJson))
+  })
+  router.get('/admin/users', administrator, (_req, res) => {
+    res.json(db.prepare('SELECT id, email, name, role, active, created_at FROM users ORDER BY id').all().map(rowJson))
+  })
+  router.patch('/admin/users/:id', administrator, (req, res) => {
+    const targetId = id.parse(req.params.id)
+    const values = userInput.parse(req.body)
+    const actorId = req.user!.id
+    res.json(transaction(db, () => {
+      const target = record(db, 'users', targetId)
+      if (targetId === actorId && (values.role && values.role !== 'admin' || values.active === false)) {
+        throw new HttpError(409, 'You cannot remove your own administrator access')
+      }
+      if (values.role && values.role !== target.role || values.active === false) {
+        run(db, 'DELETE FROM sessions WHERE user_id = ?', targetId)
+      }
+      saveRecord(db, 'users', values, targetId)
+      audit(db, { actorId, action: 'permissions_update', entity: 'user', entityId: targetId, details: { priorRole: target.role, ...values } })
+      return rowJson(db.prepare('SELECT id, email, name, role, active, created_at FROM users WHERE id = ?').get(targetId)!)
+    }))
+  })
+  router.get('/admin/audit', administrator, (_req, res) => {
+    res.json(db.prepare(`
+      SELECT a.*, u.name AS actor FROM audit_log a LEFT JOIN users u ON a.actor_id = u.id ORDER BY a.id DESC LIMIT 500
+    `).all().map(row => ({ ...rowJson(row), details: JSON.parse(String(row.details)) })))
+  })
+  router.get('/admin/dashboard', staff, (req, res) => {
+    const role = req.user!.role
+    const summary: Record<string, number | string> = { role }
+    if (['admin', 'orders', 'finance'].includes(role)) {
+      const orders = db.prepare(`
+        SELECT COUNT(*) AS total_orders, SUM(status IN ('placed','processing')) AS open_orders,
+               SUM(channel = 'wholesale') AS wholesale_orders,
+               SUM(CASE WHEN status NOT IN ('cancelled','expired','returned') THEN total ELSE 0 END) AS booked_sales
+        FROM orders
+      `).get()!
+      summary.totalOrders = Number(orders.total_orders ?? 0)
+      summary.openOrders = Number(orders.open_orders ?? 0)
+      summary.wholesaleOrders = Number(orders.wholesale_orders ?? 0)
+      summary.bookedSales = Number(orders.booked_sales ?? 0)
+    }
+    if (['admin', 'finance'].includes(role)) {
+      const payments = db.prepare("SELECT SUM(CASE WHEN kind = 'collect' THEN amount ELSE -amount END) AS net_collected FROM payment_events").get()!
+      summary.netCollected = Number(payments.net_collected ?? 0)
+      summary.receivables = db.prepare(reportSql.receivables).all().reduce((sum, row) => sum + Number(row.total) - Number(row.paid), 0)
+    }
+    if (['admin', 'inventory'].includes(role)) {
+      const inventory = db.prepare('SELECT SUM(on_hand) AS on_hand, SUM(reserved) AS reserved FROM stock').get()!
+      summary.unitsOnHand = Number(inventory.on_hand ?? 0)
+      summary.unitsReserved = Number(inventory.reserved ?? 0)
+      summary.openPurchaseOrders = Number(db.prepare("SELECT COUNT(*) AS count FROM purchase_orders WHERE status IN ('open','partial')").get()!.count)
+    }
+    if (['admin', 'marketing'].includes(role)) {
+      const now = new Date().toISOString()
+      summary.activeCampaigns = Number(db.prepare(`
+        SELECT COUNT(*) AS count FROM banners WHERE status = 'published'
+        AND (starts_at IS NULL OR starts_at <= ?) AND (ends_at IS NULL OR ends_at > ?)
+      `).get(now, now)!.count)
+      summary.discountRedemptions = Number(db.prepare('SELECT SUM(redeemed) AS count FROM discounts').get()!.count ?? 0)
+    }
+    res.json(summary)
+  })
+  router.get('/admin/reports/:report', staff, (req, res) => {
+    const path = String(req.params.report)
+    const csv = path.endsWith('.csv')
+    const parsed = reportType.safeParse(path.replace(/\.csv$/, ''))
+    if (!parsed.success) throw new HttpError(404, 'Report not found')
+    const name = parsed.data
+    const access = {
+      sales: ['admin', 'finance', 'orders'], inventory: ['admin', 'inventory'],
+      wholesale: ['admin', 'finance', 'orders'], receivables: ['admin', 'finance'],
+    }
+    if (!access[name].includes(req.user!.role)) throw new HttpError(403, 'Not permitted to access this report')
+    const rows = db.prepare(reportSql[name]).all().map(row => {
+      const result = rowJson(row)
+      if (name === 'receivables') result.balance = Number(row.total) - Number(row.paid)
+      return result
+    })
+    if (!csv) {
+      res.json(rows)
+      return
+    }
+    const columns = reportColumns[name]
+    const data = [columns.join(','), ...rows.map(row => columns.map(key => csvValue(row[key])).join(','))].join('\r\n')
+    res.set('Content-Disposition', `attachment; filename="comfort-skin-${name}.csv"`).type('text/csv').send(data + '\r\n')
+  })
+  return router
+}

@@ -1,0 +1,348 @@
+/* global AbortSignal, Headers, console, fetch, process */
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+const serverDir = join(import.meta.dirname, '..');
+const password = randomUUID();
+const key = () => randomUUID();
+const address = {
+  name: 'Acceptance Test',
+  email: 'acceptance@comfort-skin.demo',
+  phone: '01700000111',
+  street: '1 Test Road',
+  area: 'Dhanmondi',
+  district: 'Dhaka',
+  division: 'Dhaka',
+  postalCode: '1209',
+};
+const checkout = (variantId, quantity = 1, extras = {}) => ({
+  items: [{ variantId, quantity }],
+  address,
+  paymentMethod: 'cod',
+  ...extras,
+});
+
+function session(origin) {
+  let cookie = '';
+  return async (path, { method = 'GET', body, idempotencyKey, status = 200, raw = false } = {}) => {
+    const headers = new Headers();
+    if (cookie) headers.set('Cookie', cookie);
+    if (body !== undefined) headers.set('Content-Type', 'application/json');
+    if (idempotencyKey) headers.set('Idempotency-Key', idempotencyKey);
+    const response = await fetch(origin + '/api' + path, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(8_000),
+    });
+    const nextCookie = response.headers.getSetCookie()[0];
+    if (nextCookie) cookie = nextCookie.split(';', 1)[0];
+    const result = await response.text();
+    const allowed = Array.isArray(status) ? status.includes(response.status) : status === response.status;
+    assert.ok(allowed, `${method} ${path} expected ${status}, got ${response.status}: ${result.slice(0, 600)}`);
+    if (raw || !result) return result;
+    return JSON.parse(result);
+  };
+}
+
+const post = (api, path, body, options = {}) => api(path, { method: 'POST', body, ...options });
+const patch = (api, path, body) => api(path, { method: 'PATCH', body });
+const orderPath = (orderId, action) => `/admin/orders/${orderId}/${action}`;
+
+async function staff(origin, loginName, role = loginName) {
+  const api = session(origin);
+  const login = await post(api, '/auth/login', { email: `${loginName}@comfort-skin.demo`, password });
+  assert.equal(login.user.role, role);
+  assert.equal((await api('/auth/me')).user.id, login.user.id);
+  return api;
+}
+
+async function makePort() {
+  const listener = createServer();
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const { port } = listener.address();
+  await new Promise((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
+  return port;
+}
+
+async function waitForApi(guest, process) {
+  for (let attempt = 0; attempt < 80 && process.exitCode === null; attempt += 1) {
+    try {
+      assert.equal((await guest('/health')).status, 'ok');
+      return;
+    } catch {
+      await sleep(125);
+    }
+  }
+  throw new Error('The isolated Comfort Skin API did not become healthy.');
+}
+
+async function verify(origin) {
+  const guest = session(origin);
+  const admin = await staff(origin, 'admin');
+  const orders = await staff(origin, 'orders');
+  const finance = await staff(origin, 'finance');
+  const inventory = await staff(origin, 'inventory');
+  const marketing = await staff(origin, 'marketing');
+  const buyer = await staff(origin, 'pending', 'customer');
+  const customer = await staff(origin, 'customer', 'customer');
+  const essential = await guest('/products/essential-trunk');
+  const everyday = await guest('/products/everyday-boxer-brief');
+  const first = essential.variants.find(variant => variant.packSize === 1 && variant.availability >= 10);
+  const second = everyday.variants.find(variant => variant.packSize === 1 && variant.availability >= 10);
+  assert.ok(first && second, 'Seed is missing both stocked retail variants.');
+  assert.ok(essential.images.length >= 3 && everyday.images.length >= 3);
+  assert.equal((await guest('/checkout/settings')).currency, 'BDT');
+  const locations = await inventory('/admin/locations');
+  const warehouse = locations.find(location => location.active);
+  assert.ok(warehouse, 'Seed is missing an active inventory location.');
+  const stock = async (variantId, locationId = warehouse.id) => {
+    const entry = (await inventory('/admin/inventory')).find(row =>
+      row.variantId === variantId && row.locationId === locationId,
+    );
+    assert.ok(entry, `Missing stock row for variant ${variantId} at location ${locationId}.`);
+    assert.equal(entry.available, entry.onHand - entry.reserved);
+    return { onHand: entry.onHand, reserved: entry.reserved, available: entry.available };
+  };
+
+  await guest('/admin/orders', { status: 401 });
+  await customer('/admin/orders', { status: 403 });
+  await inventory('/admin/discounts', { status: 403 });
+  console.log('PASS catalog, admin authentication, and staff role guards');
+
+  const initial = await stock(first.id);
+  const orderKey = key();
+  const payload = checkout(first.id, 2, { ignoredClientTotal: 1 });
+  const order = await post(guest, '/orders', payload, { status: 201, idempotencyKey: orderKey });
+  assert.equal(order.status, 'placed');
+  assert.equal(order.subtotal, first.price * 2);
+  assert.equal(order.total, order.subtotal + order.shipping);
+  assert.deepEqual(await stock(first.id), {
+    onHand: initial.onHand, reserved: initial.reserved + 2, available: initial.available - 2,
+  });
+  assert.equal((await post(guest, '/orders', payload, { status: 201, idempotencyKey: orderKey })).id, order.id);
+  await post(guest, '/orders', checkout(first.id, 3), { status: 409, idempotencyKey: orderKey });
+  assert.equal((await stock(first.id)).reserved, initial.reserved + 2);
+  const track = await post(guest, '/orders/track', { code: order.code, phone: address.phone });
+  assert.equal(track.id, order.id);
+  assert.equal('address' in track || 'customer' in track, false);
+  await post(guest, '/orders/track', { code: order.code, phone: '01700000112' }, { status: 404 });
+  console.log('PASS guest checkout, server pricing, duplicate retry, stock reservation, and private tracking');
+
+  const collect = { kind: 'collect', amount: order.total, reference: 'Acceptance COD' };
+  const pendingReceivable = (await finance('/admin/reports/receivables')).find(row => row.id === order.id);
+  assert.equal(pendingReceivable?.balance, order.total);
+  const paymentKey = key();
+  await post(finance, orderPath(order.id, 'payments'), collect, { status: 409, idempotencyKey: paymentKey });
+  assert.equal((await post(orders, orderPath(order.id, 'status'), { status: 'processing' })).status, 'processing');
+  assert.equal((await post(orders, orderPath(order.id, 'status'), {
+    status: 'shipped', carrier: 'Acceptance Courier', trackingNumber: 'TEST-001',
+  })).status, 'shipped');
+  assert.deepEqual(await stock(first.id), {
+    onHand: initial.onHand - 2, reserved: initial.reserved, available: initial.available - 2,
+  });
+  assert.equal((await post(orders, orderPath(order.id, 'status'), { status: 'delivered' })).status, 'delivered');
+  await post(orders, orderPath(order.id, 'payments'), collect, { status: 403, idempotencyKey: paymentKey });
+  assert.equal((await post(finance, orderPath(order.id, 'payments'), collect, { idempotencyKey: paymentKey })).paymentStatus, 'paid');
+  assert.equal((await post(finance, orderPath(order.id, 'payments'), collect, { idempotencyKey: paymentKey })).paymentStatus, 'paid');
+  const sale = (await finance('/admin/reports/sales')).find(row => row.id === order.id);
+  assert.equal(sale.paid, order.total);
+  console.log('PASS fulfillment, stock issuance, COD delivery gate, and idempotent payment reconciliation');
+
+  const returns = {
+    kind: 'return',
+    reason: 'Unopened item',
+    items: [{ lineId: order.items[0].id, quantity: 1, restock: true }],
+  };
+  const returnKey = key();
+  const returned = await post(orders, orderPath(order.id, 'returns'), returns, { status: 201, idempotencyKey: returnKey });
+  assert.equal(returned.order.items[0].returned, 1);
+  const sameReturn = await post(orders, orderPath(order.id, 'returns'), returns, { status: 201, idempotencyKey: returnKey });
+  assert.equal(sameReturn.returnId, returned.returnId);
+  assert.equal((await stock(first.id)).onHand, initial.onHand - 1);
+  const refund = { kind: 'refund', amount: order.items[0].unitPrice, reference: 'Acceptance partial refund' };
+  assert.equal((await post(finance, orderPath(order.id, 'payments'), refund, { idempotencyKey: key() })).paymentStatus, 'partially_refunded');
+  assert.equal((await finance('/admin/reports/receivables')).some(row => row.id === order.id), false,
+    'A refund on a paid order must not create an outstanding receivable.');
+  assert.equal((await finance('/admin/dashboard')).receivables, 0);
+  const movements = async () => inventory('/admin/stock-movements');
+  const orderMovements = (await movements()).filter(row => row.orderId === order.id);
+  assert.deepEqual(orderMovements.map(({ reason, onHandDelta, reservedDelta }) => [reason, onHandDelta, reservedDelta]).reverse(), [
+    ['order_reserved', 0, 2],
+    ['order_shipped', -2, -2],
+    ['order_return_restocked', 1, 0],
+  ]);
+  console.log('PASS return stock ledger, duplicate return protection, and refund accounting');
+
+  const scarce = await post(inventory, '/admin/variants', {
+    sku: 'QA-LAST-UNIT', productId: essential.id, color: 'Black', size: 'QA', packSize: 1, price: first.price,
+  }, { status: 201 });
+  const adjustment = { variantId: scarce.id, locationId: warehouse.id, delta: 1, reason: 'Acceptance race stock' };
+  const adjustmentKey = key();
+  const adjustmentFirst = await post(inventory, '/admin/inventory/adjust', adjustment, { idempotencyKey: adjustmentKey });
+  assert.equal((await post(inventory, '/admin/inventory/adjust', adjustment, { idempotencyKey: adjustmentKey })).id, adjustmentFirst.id);
+  const attempts = await Promise.all([key(), key()].map(idempotencyKey =>
+    post(guest, '/orders', checkout(scarce.id), { status: [201, 409], idempotencyKey }),
+  ));
+  const winners = attempts.filter(value => value.id);
+  assert.equal(winners.length, 1);
+  assert.equal((await stock(scarce.id)).available, 0);
+  const cancelled = await post(orders, orderPath(winners[0].id, 'status'), { status: 'cancelled' });
+  assert.equal(cancelled.status, 'cancelled');
+  assert.deepEqual(await stock(scarce.id), { onHand: 1, reserved: 0, available: 1 });
+  const release = (await movements()).find(row => row.orderId === cancelled.id && row.reason === 'order_cancelled');
+  assert.equal(release.reservedDelta, -1);
+  console.log('PASS concurrent last-unit checkout, idempotent adjustment, and cancel stock release');
+
+  const supplier = await post(inventory, '/admin/suppliers', { name: 'Acceptance Supplier' }, { status: 201 });
+  const purchase = await post(inventory, '/admin/purchase-orders', {
+    supplierId: supplier.id,
+    locationId: warehouse.id,
+    items: [{ variantId: scarce.id, quantity: 4, unitCost: 1000 }],
+  }, { status: 201 });
+  const receiptPath = `/admin/purchase-orders/${purchase.id}/receive`;
+  const receiptKey = key();
+  const receipt = { items: [{ variantId: scarce.id, quantity: 2 }] };
+  assert.equal((await post(inventory, receiptPath, receipt, { idempotencyKey: receiptKey })).status, 'partial');
+  assert.equal((await post(inventory, receiptPath, receipt, { idempotencyKey: receiptKey })).items[0].received, 2);
+  await post(inventory, receiptPath, { items: [{ variantId: scarce.id, quantity: 3 }] }, { status: 409, idempotencyKey: key() });
+  assert.equal((await stock(scarce.id)).onHand, 3);
+  assert.equal((await post(inventory, receiptPath, receipt, { idempotencyKey: key() })).status, 'received');
+  assert.equal((await stock(scarce.id)).onHand, 5);
+  const receipts = (await movements()).filter(row => row.reason === `purchase_receipt:${purchase.id}`);
+  assert.deepEqual(receipts.map(row => row.onHandDelta), [2, 2]);
+  console.log('PASS purchase order partial and full receipt, duplicate receipt, and over-receipt protection');
+
+  await guest('/wholesale/catalog', { status: 401 });
+  await buyer('/wholesale/catalog', { status: 403 });
+  const priceList = await post(orders, '/admin/wholesale-price-lists', {
+    name: 'Acceptance Wholesale',
+    minimumQuantity: 3,
+    prices: [
+      { variantId: second.id, minimumQuantity: 1, unitPrice: 42000 },
+      { variantId: second.id, minimumQuantity: 3, unitPrice: 39000 },
+    ],
+  }, { status: 201 });
+  const buyerProfile = await buyer('/wholesale/profile');
+  const application = buyerProfile ?? await post(buyer, '/wholesale/applications', {
+    businessName: 'Acceptance Shop', contactName: 'Acceptance Buyer', email: 'pending@comfort-skin.demo',
+    phone: address.phone, address: '1 Test Road, Dhaka',
+  }, { status: 201 });
+  assert.equal(application.status, 'pending');
+  await buyer('/wholesale/catalog', { status: 403 });
+  await patch(orders, '/admin/wholesale-applications/' + application.id, {
+    status: 'approved', priceListId: priceList.id, decisionNote: 'Acceptance test only',
+  });
+  const wholesale = await buyer('/wholesale/catalog');
+  assert.equal(wholesale.minimumQuantity, 3);
+  assert.deepEqual(wholesale.items.find(item => item.variantId === second.id).breaks, [
+    { minimumQuantity: 1, unitPrice: 42000 }, { minimumQuantity: 3, unitPrice: 39000 },
+  ]);
+  const minimum = await post(buyer, '/wholesale/orders', checkout(second.id, 2), { status: [400, 409], idempotencyKey: key() });
+  assert.match(minimum.error, /minimum|MOQ|at least/i);
+  const tradeOrder = await post(buyer, '/wholesale/orders', checkout(second.id, 3), { status: 201, idempotencyKey: key() });
+  assert.equal(tradeOrder.channel, 'wholesale');
+  assert.equal(tradeOrder.subtotal, 39000 * 3);
+  assert.equal((await buyer('/orders')).find(item => item.id === tradeOrder.id).channel, 'wholesale');
+  assert.equal((await customer('/orders')).some(item => item.id === tradeOrder.id), false);
+  assert.equal((await guest('/products/everyday-boxer-brief')).variants.find(item => item.id === second.id).price, second.price);
+  console.log('PASS wholesale approval privacy, price tiers, MOQ, and account-owned orders');
+  const request = await post(buyer, '/wholesale/requests', checkout(second.id, 3), { status: 201, idempotencyKey: key() });
+  assert.equal(request.status, 'pending');
+  const quote = await post(orders, '/admin/wholesale-requests/' + request.id + '/quote', { note: 'Local verification only' });
+  assert.equal(quote.status, 'quoted');
+  const converted = await post(orders, '/admin/wholesale-requests/' + request.id + '/convert', {});
+  assert.equal(converted.status, 'ordered');
+  assert.equal((await post(orders, '/admin/wholesale-requests/' + request.id + '/convert', {})).orderId, converted.orderId);
+  const invoice = await finance('/admin/orders/' + converted.orderId + '/invoice');
+  assert.equal(invoice.currency, 'BDT');
+  assert.equal(invoice.invoiceNumber, invoice.code);
+  assert.equal(invoice.subtotal, 39000 * 3);
+  console.log('PASS wholesale request, quote conversion retry, and printable invoice');
+
+  const checkBanner = async (bannerId, visible) => {
+    const list = await guest('/banners?placement=hero');
+    assert.equal(list.some(item => item.id === bannerId), visible);
+  };
+  const past = new Date(Date.now() - 60_000).toISOString();
+  const future = new Date(Date.now() + 60_000).toISOString();
+  const later = new Date(Date.now() + 120_000).toISOString();
+  const banner = await post(marketing, '/admin/banners', {
+    placement: 'hero', headline: 'Acceptance Campaign', cta: 'Shop now', destination: '/shop',
+    desktopImage: '/media/hero.webp', mobileImage: '/media/hero-mobile.webp', alt: 'Acceptance banner', startsAt: future, endsAt: later,
+  }, { status: 201 });
+  assert.equal(banner.effectiveStatus, 'draft');
+  await checkBanner(banner.id, false);
+  assert.equal((await marketing(`/admin/banners/${banner.id}/preview`)).headline, banner.headline);
+  await guest(`/admin/banners/${banner.id}/preview`, { status: 401 });
+  assert.equal((await post(marketing, `/admin/banners/${banner.id}/publish`, {})).effectiveStatus, 'scheduled');
+  await checkBanner(banner.id, false);
+  assert.equal((await patch(marketing, `/admin/banners/${banner.id}`, { startsAt: past })).effectiveStatus, 'published');
+  await checkBanner(banner.id, true);
+  const earlier = new Date(Date.now() - 120_000).toISOString();
+  assert.equal((await patch(marketing, `/admin/banners/${banner.id}`, { startsAt: earlier, endsAt: past })).effectiveStatus, 'expired');
+  await checkBanner(banner.id, false);
+  console.log('PASS banner draft, private preview, scheduling, publication, and expiry');
+
+  const discount = await post(marketing, '/admin/discounts', {
+    code: 'ACCEPT10', kind: 'percent', value: 10, productIds: [essential.id], redemptionLimit: 1,
+  }, { status: 201 });
+  const badDiscount = await post(guest, '/orders', checkout(second.id, 1, { discountCode: discount.code }), {
+    status: 400, idempotencyKey: key(),
+  });
+  assert.match(badDiscount.error, /discount/i);
+  const couponKey = key();
+  const couponPayload = checkout(first.id, 2, { discountCode: discount.code.toLowerCase() });
+  const discounted = await post(guest, '/orders', couponPayload, { status: 201, idempotencyKey: couponKey });
+  assert.equal(discounted.discount, Math.floor(first.price * 2 * 0.1));
+  assert.equal(discounted.total, discounted.subtotal - discounted.discount + discounted.shipping);
+  assert.equal((await post(guest, '/orders', couponPayload, { status: 201, idempotencyKey: couponKey })).id, discounted.id);
+  await post(guest, '/orders', couponPayload, { status: 409, idempotencyKey: key() });
+  assert.equal((await marketing('/admin/discounts')).find(row => row.id === discount.id).redeemed, 1);
+  assert.match(await admin('/admin/reports/sales.csv', { raw: true }), new RegExp(order.code));
+  console.log('PASS scoped discount, server totals, single redemption, and sales CSV');
+}
+
+const dataDir = await mkdtemp(join(tmpdir(), 'comfort-skin-api-'));
+const port = await makePort();
+const origin = `http://127.0.0.1:${port}`;
+const env = {
+  ...process.env,
+  HOST: '127.0.0.1',
+  PORT: String(port),
+  NODE_ENV: 'test',
+  DATABASE_PATH: join(dataDir, 'acceptance.sqlite'),
+  UPLOAD_DIR: join(dataDir, 'uploads'),
+  DEMO_PASSWORD: password,
+  COOKIE_SECURE: 'false',
+};
+let child;
+let serverLogs = '';
+try {
+  await promisify(execFile)(process.execPath, ['--experimental-strip-types', 'src/seed.ts'], { cwd: serverDir, env });
+  child = spawn(process.execPath, ['--experimental-strip-types', 'src/server.ts'], { cwd: serverDir, env });
+  child.stdout.on('data', chunk => { serverLogs += chunk; });
+  child.stderr.on('data', chunk => { serverLogs += chunk; });
+  await waitForApi(session(origin), child);
+  await verify(origin);
+  console.log('PASS all Comfort Skin local API acceptance checks');
+} catch (error) {
+  if (error.stderr) console.error(error.stderr.trim());
+  if (serverLogs) console.error(serverLogs.trim());
+  throw error;
+} finally {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    child.kill('SIGTERM');
+    await once(child, 'exit');
+  }
+  await rm(dataDir, { recursive: true, force: true });
+}

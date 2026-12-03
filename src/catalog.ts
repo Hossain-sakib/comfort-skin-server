@@ -1,0 +1,57 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { Router } from 'express';
+import { all, HttpError, one } from './db.ts';
+
+type Group = { id: number; slug: string; name: string; description: string };
+type ProductRow = {
+  id: number; slug: string; name: string; description: string;
+  category_id: number; category_name: string; category_slug: string;
+  product_type: string; fabric: string; care: string; size_guide: string;
+  images: string; featured: number; demo: number;
+};
+type VariantRow = {
+  id: number; sku: string; color: string; size: string;
+  pack_size: number; price: number; availability: number;
+};
+
+const products = `SELECT p.*, c.name AS category_name, c.slug AS category_slug
+  FROM products p JOIN categories c ON c.id = p.category_id WHERE p.active = 1 AND c.active = 1`;
+
+function productView(db: DatabaseSync, product: ProductRow) {
+  const variants = all<VariantRow>(db, `SELECT v.id, v.sku, v.color, v.size, v.pack_size, v.price,
+      COALESCE(SUM(CASE WHEN l.active = 1 THEN s.on_hand - s.reserved ELSE 0 END), 0) AS availability
+    FROM variants v LEFT JOIN stock s ON s.variant_id = v.id LEFT JOIN locations l ON l.id = s.location_id
+    WHERE v.product_id = ? AND v.active = 1 GROUP BY v.id ORDER BY v.id`, product.id);
+  const collections = all<Group>(db, `SELECT c.id, c.slug, c.name, c.description FROM collections c
+      JOIN product_collections pc ON pc.collection_id = c.id WHERE c.active = 1 AND pc.product_id = ? ORDER BY c.name`, product.id);
+  const images = (JSON.parse(product.images) as (string | { src?: string; url?: string; alt?: string })[]).map((entry) => {
+    const src = typeof entry === 'string' ? entry : entry.src ?? entry.url ?? '';
+    return { src, url: src, alt: typeof entry === 'string' ? product.name : entry.alt || product.name };
+  }).filter((entry) => entry.src);
+  return {
+    id: product.id, slug: product.slug, name: product.name, description: product.description,
+    category: { id: product.category_id, name: product.category_name, slug: product.category_slug },
+    type: product.product_type, productType: product.product_type, collections, images,
+    material: product.fabric, fabric: product.fabric, care: product.care, sizeGuide: product.size_guide,
+    featured: Boolean(product.featured), demo: Boolean(product.demo),
+    variants: variants.map((variant) => ({
+      id: variant.id, sku: variant.sku, color: variant.color, size: variant.size,
+      pack: variant.pack_size, packSize: variant.pack_size, price: variant.price, availability: variant.availability,
+    })),
+  };
+}
+
+export function createCatalogRouter(db: DatabaseSync) {
+  const router = Router();
+  router.get('/products', (_req, res) => {
+    res.json(all<ProductRow>(db, products + ' ORDER BY p.featured DESC, p.id').map((row) => productView(db, row)));
+  });
+  router.get('/products/:slug', (req, res) => {
+    const row = one<ProductRow>(db, products + ' AND p.slug = ?', req.params.slug);
+    if (!row) throw new HttpError(404, 'Product was not found.');
+    res.json(productView(db, row));
+  });
+  router.get('/categories', (_req, res) => res.json(all<Group>(db, 'SELECT id, slug, name, description FROM categories WHERE active = 1 ORDER BY name')));
+  router.get('/collections', (_req, res) => res.json(all<Group>(db, 'SELECT id, slug, name, description FROM collections WHERE active = 1 ORDER BY name')));
+  return router;
+}
