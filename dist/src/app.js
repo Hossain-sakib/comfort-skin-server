@@ -1,0 +1,86 @@
+import { extname } from 'node:path';
+import express from 'express';
+import { ZodError } from 'zod';
+import { createAuthRouter, sessionMiddleware } from "./auth.js";
+import { createCatalogRouter } from "./catalog.js";
+import { createCommerceRouter } from "./commerce.js";
+import { HttpError } from "./db.js";
+const handleError = (error, _req, res, next) => {
+    if (res.headersSent) {
+        next(error);
+        return;
+    }
+    if (error instanceof ZodError) {
+        const first = error.issues[0];
+        const field = first?.path.join('.');
+        res.status(400).json({ error: first && field ? `${field}: ${first.message}` : first?.message ?? 'Enter valid request details.' });
+        return;
+    }
+    if (error instanceof HttpError) {
+        res.status(error.status).json({ error: error.message });
+        return;
+    }
+    if (error instanceof SyntaxError && 'status' in error && error.status === 400) {
+        res.status(400).json({ error: 'Send a valid JSON request.' });
+        return;
+    }
+    if (error && typeof error === 'object' && 'status' in error && error.status === 413) {
+        res.status(413).json({ error: 'This request exceeds the allowed size.' });
+        return;
+    }
+    console.error('Unexpected API error', error);
+    res.status(500).json({ error: 'An unexpected error occurred.' });
+};
+const notFound = (_req, res) => {
+    res.status(404).json({ error: 'This route was not found.' });
+};
+export function createApp(db, config, extensions = []) {
+    const app = express();
+    app.disable('x-powered-by');
+    app.use((_req, res, next) => {
+        res.set('X-Content-Type-Options', 'nosniff');
+        res.set('Referrer-Policy', 'no-referrer');
+        next();
+    });
+    app.use('/api', (req, res, next) => {
+        const origin = req.get('Origin');
+        if (origin) {
+            const localOrigins = [`https://${req.get('Host')}`, `http://${req.get('Host')}`];
+            if (!config.allowedOrigins.has(origin) && !localOrigins.includes(origin)) {
+                return next(new HttpError(403, 'This origin is not allowed.'));
+            }
+            res.vary('Origin');
+            res.set('Access-Control-Allow-Origin', origin);
+            res.set('Access-Control-Allow-Credentials', 'true');
+            if (req.method === 'OPTIONS') {
+                res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+                res.set('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key, X-Filename');
+                res.status(204).end();
+                return;
+            }
+        }
+        if (req.method !== 'GET' || req.path.startsWith('/auth') || req.path.startsWith('/orders') || req.path.startsWith('/admin')) {
+            res.set('Cache-Control', 'no-store');
+        }
+        next();
+    });
+    app.use('/api', express.json({ limit: '128kb' }), sessionMiddleware(db));
+    app.get('/api/health', (_req, res) => {
+        db.prepare('SELECT 1').get();
+        res.json({ status: 'ok', currency: 'BDT' });
+    });
+    app.use('/api', createAuthRouter(db, config), createCatalogRouter(db), createCommerceRouter(db, config), ...extensions);
+    app.use('/api', notFound);
+    const storefrontDir = config.storefrontDir;
+    if (storefrontDir) {
+        app.use(express.static(storefrontDir));
+        app.get('/{*path}', (req, res, next) => {
+            if (extname(req.path) || !req.accepts('html'))
+                return next();
+            res.sendFile('index.html', { root: storefrontDir });
+        });
+    }
+    app.use(notFound);
+    app.use(handleError);
+    return app;
+}

@@ -1,0 +1,134 @@
+import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
+import { Router } from 'express';
+import { z } from 'zod';
+import { audit, HttpError, one, run, transaction } from "./db.js";
+const scryptAsync = promisify(scrypt);
+const cookieName = 'comfort_skin_session';
+const sessionTime = 7 * 24 * 60 * 60 * 1000;
+const passwordLength = 64;
+const fallbackSalt = Buffer.from('comfort-skin-sign-in-salt', 'utf8');
+const credentials = z.object({ email: z.email().max(254).trim().toLowerCase(), password: z.string().min(1).max(128) });
+const registration = credentials.extend({ name: z.string().trim().min(2).max(100), password: z.string().min(12).max(128) });
+function encodePassword(salt, key) {
+    return `scrypt:${salt.toString('hex')}:${key.toString('hex')}`;
+}
+export function hashPassword(password) {
+    const salt = randomBytes(16);
+    return encodePassword(salt, scryptSync(password, salt, passwordLength));
+}
+async function createPasswordHash(password) {
+    const salt = randomBytes(16);
+    return encodePassword(salt, await scryptAsync(password, salt, passwordLength));
+}
+async function verifyPassword(password, encoded) {
+    const [algorithm, salt, expected] = encoded?.split(':') ?? [];
+    const valid = algorithm === 'scrypt' && salt !== undefined && /^[0-9a-f]{32}$/.test(salt)
+        && expected !== undefined && /^[0-9a-f]{128}$/.test(expected);
+    const key = await scryptAsync(password, valid ? Buffer.from(salt, 'hex') : fallbackSalt, passwordLength);
+    return valid && timingSafeEqual(key, Buffer.from(expected, 'hex'));
+}
+function digest(token) {
+    return createHash('sha256').update(token).digest('hex');
+}
+function getToken(req) {
+    const found = req.headers.cookie?.split(';').map((cookie) => cookie.trim()).find((cookie) => cookie.startsWith(cookieName + '='));
+    const token = found?.slice(cookieName.length + 1);
+    return token && /^[\w-]{43}$/.test(token) ? token : undefined;
+}
+function cookieOptions(config) {
+    return { httpOnly: true, sameSite: 'lax', secure: config.cookieSecure, path: '/api' };
+}
+function startSession(db, req, res, config, userId) {
+    const token = randomBytes(32).toString('base64url');
+    transaction(db, () => {
+        const previous = getToken(req);
+        if (previous)
+            run(db, 'DELETE FROM sessions WHERE token_hash = ?', digest(previous));
+        run(db, 'DELETE FROM sessions WHERE expires_at <= ?', Date.now());
+        run(db, 'INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)', digest(token), userId, Date.now() + sessionTime);
+    });
+    res.cookie(cookieName, token, { ...cookieOptions(config), maxAge: sessionTime });
+}
+export function sessionMiddleware(db) {
+    return (req, _res, next) => {
+        const token = getToken(req);
+        if (token) {
+            req.user = one(db, `SELECT u.id, u.name, u.email, u.role FROM users u
+        JOIN sessions s ON s.user_id = u.id WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1`, digest(token), Date.now());
+        }
+        next();
+    };
+}
+export function requireRoles(...allowed) {
+    return (req, _res, next) => {
+        if (!req.user)
+            return next(new HttpError(401, 'Sign in to continue.'));
+        if (allowed.length && !allowed.includes(req.user.role))
+            return next(new HttpError(403, 'You do not have access to this action.'));
+        next();
+    };
+}
+export function createAuthRouter(db, config) {
+    const router = Router();
+    const attempts = new Map();
+    const windowMs = 15 * 60 * 1000;
+    function throttle(req, email) {
+        const now = Date.now();
+        if (attempts.size >= 5_000) {
+            for (const [address, attempt] of attempts)
+                if (attempt.until <= now)
+                    attempts.delete(address);
+        }
+        const ip = req.ip ?? 'unknown';
+        for (const [key, max] of [[ip, 60], [`${ip}/${email}`, 12]]) {
+            const entry = attempts.get(key);
+            if (entry && entry.until > now) {
+                if (entry.count >= max)
+                    throw new HttpError(429, 'Too many attempts. Try again in a few minutes.');
+                entry.count++;
+            }
+            else {
+                if (attempts.size >= 10_000)
+                    throw new HttpError(429, 'Sign-in is busy. Try again in a few minutes.');
+                attempts.set(key, { count: 1, until: now + windowMs });
+            }
+        }
+        return `${ip}/${email}`;
+    }
+    router.get('/auth/me', (req, res) => res.json({ user: req.user ?? null }));
+    router.post('/auth/register', async (req, res) => {
+        const { name, email, password } = registration.parse(req.body);
+        const key = throttle(req, email);
+        const hash = await createPasswordHash(password);
+        const user = transaction(db, () => {
+            if (one(db, 'SELECT 1 FROM users WHERE email = ?', email))
+                throw new HttpError(409, 'This email already has an account.');
+            const insert = run(db, 'INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)', name, email, hash);
+            const user = { id: Number(insert.lastInsertRowid), name, email, role: 'customer' };
+            audit(db, { actorId: user.id, action: 'create_account', entity: 'user', entityId: user.id });
+            return user;
+        });
+        attempts.delete(key);
+        startSession(db, req, res, config, user.id);
+        res.status(201).json({ user });
+    });
+    router.post('/auth/login', async (req, res) => {
+        const { email, password } = credentials.parse(req.body);
+        const key = throttle(req, email);
+        const record = one(db, 'SELECT id, name, email, role, password_hash FROM users WHERE email = ? AND active = 1', email);
+        if (!(await verifyPassword(password, record?.password_hash)) || !record)
+            throw new HttpError(401, 'Email or password is incorrect.');
+        attempts.delete(key);
+        const { id, name, role } = record;
+        startSession(db, req, res, config, id);
+        res.json({ user: { id, name, email: record.email, role } });
+    });
+    router.post('/auth/logout', (req, res) => {
+        const token = getToken(req);
+        if (token)
+            run(db, 'DELETE FROM sessions WHERE token_hash = ?', digest(token));
+        res.clearCookie(cookieName, cookieOptions(config)).status(204).end();
+    });
+    return router;
+}
