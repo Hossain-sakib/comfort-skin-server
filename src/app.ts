@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { extname } from 'node:path';
 import express from 'express';
-import type { ErrorRequestHandler, Router } from 'express';
+import type { ErrorRequestHandler, RequestHandler, Router } from 'express';
 import { ZodError } from 'zod';
 import { createAuthRouter, sessionMiddleware } from './auth.ts';
 import { createCatalogRouter } from './catalog.ts';
@@ -27,6 +28,10 @@ const handleError: ErrorRequestHandler = (error, _req, res, next) => {
   }
   console.error('Unexpected API error', error);
   res.status(500).json({ error: 'An unexpected error occurred.' });
+};
+
+const notFound: RequestHandler = (_req, res) => {
+  res.status(404).json({ error: 'This route was not found.' });
 };
 
 export function createApp(db: DatabaseSync, config: Config, extensions: Router[] = []) {
@@ -66,7 +71,18 @@ export function createApp(db: DatabaseSync, config: Config, extensions: Router[]
     res.json({ status: 'ok', currency: 'BDT' });
   });
   app.use('/api', createAuthRouter(db, config), createCatalogRouter(db), createCommerceRouter(db, config), ...extensions);
-  app.use((_req, res) => { res.status(404).json({ error: 'This route was not found.' }); });
+  app.use('/api', notFound);
+
+  const storefrontDir = config.storefrontDir;
+  if (storefrontDir) {
+    app.use(express.static(storefrontDir));
+    app.get('/{*path}', (req, res, next) => {
+      if (extname(req.path) || !req.accepts('html')) return next();
+      res.sendFile('index.html', { root: storefrontDir });
+    });
+  }
+
+  app.use(notFound);
   app.use(handleError);
   return app;
 }
