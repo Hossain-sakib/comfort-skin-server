@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { all, HttpError, one } from "./db.js";
+import { all, HttpError, one } from "../db.js";
 const products = `SELECT p.*, c.name AS category_name, c.slug AS category_slug
   FROM products p JOIN categories c ON c.id = p.category_id WHERE p.active = 1 AND c.active = 1`;
 function productView(db, product) {

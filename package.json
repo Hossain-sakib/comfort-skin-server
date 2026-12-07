@@ -7,25 +7,20 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "node --env-file-if-exists=.env --watch --experimental-strip-types src/server.ts",
     "start": "node passenger.cjs",
-    "build": "tsc",
-    "typecheck": "tsc --noEmit",
-    "lint": "eslint .",
-    "migrate": "node --env-file-if-exists=.env --experimental-strip-types src/migrate.ts",
-    "seed": "node --env-file-if-exists=.env --experimental-strip-types src/seed.ts",
-    "seed:catalog-drafts": "node --env-file-if-exists=.env --experimental-strip-types src/seed-catalog-drafts.ts",
-    "test": "node --experimental-strip-types --test test/*.test.mjs",
-    "admin:create": "node --env-file-if-exists=.env --experimental-strip-types src/admin-create.ts"
+    "migrate": "node dist/src/migrate.js",
+    "admin:create": "node dist/src/admin-create.js"
   },
   "dependencies": {
     "express": "^5.1.0",
+    "nodemailer": "^10.6.3",
     "zod": "^4.1.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
     "@types/express": "^5.0.0",
     "@types/node": "^24.0.0",
+    "@types/nodemailer": "^8.0.2",
     "eslint": "^9.39.0",
     "typescript": "^5.9.0",
     "typescript-eslint": "^8.48.0"

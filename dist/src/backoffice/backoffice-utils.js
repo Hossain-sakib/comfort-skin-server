@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { HttpError } from "./db.js";
+import { HttpError } from "../db.js";
 export const id = z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const money = z.number().int().min(0).max(100_000_000_00);
 export const quantity = z.number().int().positive().max(10_000);

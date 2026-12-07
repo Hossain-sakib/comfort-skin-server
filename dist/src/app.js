@@ -1,10 +1,13 @@
 import { extname } from 'node:path';
 import express from 'express';
 import { ZodError } from 'zod';
-import { createAuthRouter, sessionMiddleware } from "./auth.js";
-import { createCatalogRouter } from "./catalog.js";
-import { createCommerceRouter } from "./commerce.js";
+import { createAuthRouter, sessionMiddleware } from "./auth/auth.js";
+import { createCatalogRouter } from "./catalog/catalog.js";
+import { createCommerceRouter } from "./commerce/orders.js";
+import { createContactAuth } from "./auth/contact-auth.js";
 import { HttpError } from "./db.js";
+import { createMailer } from "./integrations/mailer.js";
+import { createSmsSender } from "./integrations/sms.js";
 const handleError = (error, _req, res, next) => {
     if (res.headersSent) {
         next(error);
@@ -34,8 +37,9 @@ const handleError = (error, _req, res, next) => {
 const notFound = (_req, res) => {
     res.status(404).json({ error: 'This route was not found.' });
 };
-export function createApp(db, config, extensions = []) {
+export function createApp(db, config, extensions = [], delivery = { mailer: createMailer(), sms: createSmsSender() }) {
     const app = express();
+    const contact = createContactAuth(db, config, delivery);
     app.disable('x-powered-by');
     app.use((_req, res, next) => {
         res.set('X-Content-Type-Options', 'nosniff');
@@ -64,12 +68,12 @@ export function createApp(db, config, extensions = []) {
         }
         next();
     });
-    app.use('/api', express.json({ limit: '128kb' }), sessionMiddleware(db));
+    app.use('/api', express.json({ limit: '128kb' }), sessionMiddleware(db, config));
     app.get('/api/health', (_req, res) => {
         db.prepare('SELECT 1').get();
         res.json({ status: 'ok', currency: 'BDT' });
     });
-    app.use('/api', createAuthRouter(db, config), createCatalogRouter(db), createCommerceRouter(db, config), ...extensions);
+    app.use('/api', createAuthRouter(db, config), contact.router, createCatalogRouter(db), createCommerceRouter(db, config, contact.methods), ...extensions);
     app.use('/api', notFound);
     const storefrontDir = config.storefrontDir;
     if (storefrontDir) {

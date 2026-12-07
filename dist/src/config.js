@@ -9,6 +9,8 @@ const environment = z.object({
     COOKIE_SECURE: z.enum(['true', 'false']).optional(),
     RESERVATION_MINUTES: z.coerce.number().int().min(1).max(1440).default(120),
     SHIPPING_FEE_MINOR: z.coerce.number().int().min(0).max(1_000_000).default(8000),
+    CONTACT_VERIFICATION_REQUIRED: z.enum(['true', 'false']).optional(),
+    CONTACT_OTP_SECRET: z.string().min(32).optional(),
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
 });
 export function getConfig(env = process.env) {
@@ -22,6 +24,8 @@ export function getConfig(env = process.env) {
         cookieSecure: parsed.COOKIE_SECURE === undefined ? parsed.NODE_ENV === 'production' : parsed.COOKIE_SECURE === 'true',
         reservationMinutes: parsed.RESERVATION_MINUTES,
         shippingFee: parsed.SHIPPING_FEE_MINOR,
+        contactVerificationRequired: parsed.NODE_ENV === 'production' || parsed.CONTACT_VERIFICATION_REQUIRED === 'true',
+        contactOtpSecret: parsed.CONTACT_OTP_SECRET,
         environment: parsed.NODE_ENV,
     };
 }

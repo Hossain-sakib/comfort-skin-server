@@ -1,23 +1,18 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import { requireRoles } from "./auth.js";
-import { getConfig } from "./config.js";
-import { all, audit, HttpError, isoDate, one, run, transaction } from "./db.js";
+import { requireRoles, startSession } from "../auth/auth.js";
+import { getConfig } from "../config.js";
+import { emailContact, phoneContact } from "../auth/contact.js";
+import { customerForCheckout } from "../auth/contact-auth.js";
+import { all, audit, HttpError, isoDate, one, run, transaction } from "../db.js";
 import { changeStock, expireReservations, finishReservation, reserveLine } from "./stock.js";
-import { consumeDiscount, resolveDiscount } from "./promotions.js";
+import { consumeDiscount, resolveDiscount } from "../backoffice/promotions.js";
 export { changeStock, expireReservations };
 const id = z.coerce.number().safe().int().positive();
 const amount = z.number().safe().int().min(0);
-const email = z.string().trim().toLowerCase().pipe(z.email().max(254));
-const phone = z.string().trim().max(30).transform((raw) => {
-    const value = raw.replace(/[ .()-]/g, '');
-    if (value.startsWith('0'))
-        return '+88' + value;
-    if (value.startsWith('+'))
-        return value;
-    return '+' + value;
-}).pipe(z.string().regex(/^\+8801[3-9]\d{8}$/, 'Enter a valid Bangladesh mobile number.'));
+const email = z.union([emailContact, z.literal('')]).default('');
+const phone = phoneContact;
 const items = z.array(z.object({ variantId: id, quantity: z.number().safe().int().min(1).max(10000) }))
     .min(1).max(100);
 const field = z.string().trim().min(1).max(120);
@@ -97,7 +92,8 @@ export function placeOrder(db, options) {
     const input = orderInput.parse(options.input);
     const channel = options.channel ?? 'retail';
     const settings = options.settings ?? getConfig();
-    const key = sha(`${channel}:${options.actor?.id ?? input.customer.email}:${validatedKey(options.idempotencyKey)}`);
+    const contactKey = input.customer.email || input.customer.phone;
+    const key = sha(`${channel}:${options.actor?.id ?? contactKey}:${validatedKey(options.idempotencyKey)}`);
     const signature = sha(JSON.stringify({ ...input, items: [...input.items].sort((a, b) => a.variantId - b.variantId), exchangeFor: options.exchangeFor }));
     // Commit expired releases even if the subsequent checkout no longer qualifies.
     expireReservations(db);
@@ -107,6 +103,12 @@ export function placeOrder(db, options) {
             if (existing.request_hash !== signature)
                 throw new HttpError(409, 'This checkout key already belongs to a different order.');
             return getOrder(db, existing.order_id);
+        }
+        if (options.verifiedRetailCheckout && options.actor) {
+            const open = one(db, `SELECT COUNT(*) AS count FROM orders
+        WHERE customer_id = ? AND channel = 'retail' AND status IN ('placed', 'processing')`, options.actor.id);
+            if (open.count >= 3)
+                throw new HttpError(429, 'You have several orders awaiting shipment. Contact support to place another order.');
         }
         const lines = prepareLines(db, input.items, channel, options.priceLines);
         const subtotal = lines.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0);
@@ -290,19 +292,35 @@ export function recordReturn(db, orderId, input, key, actor, settings) {
         return { order: getOrder(db, orderId), returnId, replacementOrderId };
     });
 }
-export function createCommerceRouter(db, config) {
+export function createCommerceRouter(db, config, verificationMethods = []) {
     const router = Router();
-    router.get('/checkout/settings', (_req, res) => res.json({ currency: 'BDT', shippingFee: config.shippingFee }));
+    router.get('/checkout/settings', (_req, res) => res.json({
+        currency: 'BDT', shippingFee: config.shippingFee, verificationRequired: config.contactVerificationRequired, verificationMethods,
+    }));
     router.post('/orders', (req, res) => {
         const input = retailInput.parse(req.body);
         const { name, email: contactEmail, phone: mobile, street, district, ...address } = input.address;
-        const order = placeOrder(db, {
-            input: { items: input.items, customer: { name, email: contactEmail, phone: mobile },
+        const customer = { name, email: contactEmail, phone: mobile };
+        const orderOptions = {
+            input: { items: input.items, customer,
                 address: { ...address, line1: street, city: district, district },
                 paymentMethod: input.paymentMethod, discountCode: input.discountCode },
             actor: req.user, idempotencyKey: req.get('Idempotency-Key'), settings: config,
+        };
+        if (!config.contactVerificationRequired) {
+            res.status(201).json(placeOrder(db, orderOptions));
+            return;
+        }
+        expireReservations(db);
+        const { order, user } = transaction(db, () => {
+            const user = customerForCheckout(db, req, customer);
+            const input = { ...orderOptions.input, customer: { ...customer, email: user.email ?? '' } };
+            const order = placeOrder(db, { ...orderOptions, input, actor: user, verifiedRetailCheckout: true });
+            return { order, user };
         });
-        res.status(201).json(order);
+        if (req.user?.id !== user.id)
+            startSession(db, req, res, config, user.id);
+        res.status(201).json({ order, user });
     });
     router.get('/orders', requireRoles(), (req, res) => {
         const rows = all(db, 'SELECT id FROM orders WHERE customer_id = ? ORDER BY id DESC LIMIT 100', req.user.id);

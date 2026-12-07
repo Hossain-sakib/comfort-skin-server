@@ -2,7 +2,8 @@ import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'no
 import { promisify } from 'node:util';
 import { Router } from 'express';
 import { z } from 'zod';
-import { audit, HttpError, one, run, transaction } from "./db.js";
+import { clearCheckoutProof, readCheckoutProof } from "./contact.js";
+import { audit, HttpError, one, run, transaction } from "../db.js";
 const scryptAsync = promisify(scrypt);
 const cookieName = 'comfort_skin_session';
 const sessionTime = 7 * 24 * 60 * 60 * 1000;
@@ -39,7 +40,7 @@ function getToken(req) {
 function cookieOptions(config) {
     return { httpOnly: true, sameSite: 'lax', secure: config.cookieSecure, path: '/api' };
 }
-function startSession(db, req, res, config, userId) {
+export function startSession(db, req, res, config, userId) {
     const token = randomBytes(32).toString('base64url');
     transaction(db, () => {
         const previous = getToken(req);
@@ -50,12 +51,17 @@ function startSession(db, req, res, config, userId) {
     });
     res.cookie(cookieName, token, { ...cookieOptions(config), maxAge: sessionTime });
 }
-export function sessionMiddleware(db) {
+export function sessionMiddleware(db, config) {
     return (req, _res, next) => {
         const token = getToken(req);
         if (token) {
-            req.user = one(db, `SELECT u.id, u.name, u.email, u.role FROM users u
-        JOIN sessions s ON s.user_id = u.id WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1`, digest(token), Date.now());
+            const record = one(db, `SELECT u.id, u.name, u.email, u.phone, u.role, u.contact_verified_at FROM users u
+        JOIN sessions s ON s.user_id = u.id WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1
+        AND (? = 0 OR u.role <> 'customer' OR u.contact_verified_at IS NOT NULL)`, digest(token), Date.now(), Number(config.contactVerificationRequired));
+            if (record) {
+                const { contact_verified_at, ...user } = record;
+                req.user = { ...user, contactVerified: contact_verified_at !== null };
+            }
         }
         next();
     };
@@ -98,6 +104,8 @@ export function createAuthRouter(db, config) {
     }
     router.get('/auth/me', (req, res) => res.json({ user: req.user ?? null }));
     router.post('/auth/register', async (req, res) => {
+        if (config.contactVerificationRequired)
+            throw new HttpError(403, 'Verify your email or mobile number to create an account.');
         const { name, email, password } = registration.parse(req.body);
         const key = throttle(req, email);
         const hash = await createPasswordHash(password);
@@ -117,8 +125,10 @@ export function createAuthRouter(db, config) {
         const { email, password } = credentials.parse(req.body);
         const key = throttle(req, email);
         const record = one(db, 'SELECT id, name, email, role, password_hash FROM users WHERE email = ? AND active = 1', email);
-        if (!(await verifyPassword(password, record?.password_hash)) || !record)
+        if (!(await verifyPassword(password, record?.password_hash)) || !record ||
+            (config.contactVerificationRequired && record.role === 'customer')) {
             throw new HttpError(401, 'Email or password is incorrect.');
+        }
         attempts.delete(key);
         const { id, name, role } = record;
         startSession(db, req, res, config, id);
@@ -128,6 +138,10 @@ export function createAuthRouter(db, config) {
         const token = getToken(req);
         if (token)
             run(db, 'DELETE FROM sessions WHERE token_hash = ?', digest(token));
+        const proof = readCheckoutProof(req);
+        if (proof)
+            run(db, 'DELETE FROM checkout_contact_proofs WHERE token_hash = ?', digest(proof));
+        clearCheckoutProof(res, config);
         res.clearCookie(cookieName, cookieOptions(config)).status(204).end();
     });
     return router;

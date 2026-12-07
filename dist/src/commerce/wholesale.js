@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import { requireRoles } from "./auth.js";
-import { dateTime, id, money, optionalText, parsePatch, quantity, record, requestKey, rowJson, shortText, uniqueVariants } from "./backoffice-utils.js";
-import { expireReservations, getOrder, placeOrder } from "./commerce.js";
-import { getConfig } from "./config.js";
-import { audit, HttpError, run, transaction } from "./db.js";
+import { requireRoles } from "../auth/auth.js";
+import { dateTime, id, money, optionalText, parsePatch, quantity, record, requestKey, rowJson, shortText, uniqueVariants } from "../backoffice/backoffice-utils.js";
+import { expireReservations, getOrder, placeOrder } from "./orders.js";
+import { getConfig } from "../config.js";
+import { audit, HttpError, run, transaction } from "../db.js";
 const email = z.string().trim().toLowerCase().pipe(z.email().max(254));
 const phone = z.string().trim().max(30).transform(raw => {
     const number = raw.replace(/[ .()-]/g, '');
@@ -34,7 +34,7 @@ const bounded = z.string().trim().min(1).max(120);
 const addressInput = z.object({
     line1: bounded, line2: bounded.optional(), area: bounded, city: bounded, district: bounded, postalCode: bounded.optional(), division: bounded.optional(),
 });
-const contactInput = z.object({ name: bounded, email, phone });
+const contactInput = z.object({ name: bounded, email: email.optional(), phone });
 const itemsInput = z.array(z.object({ variantId: id, quantity })).min(1).max(100);
 const checkoutBase = z.object({ items: itemsInput, paymentMethod: z.enum(['cod', 'manual']).default('manual') });
 const checkoutNested = checkoutBase.extend({ customer: contactInput, address: addressInput });
@@ -79,12 +79,19 @@ function getPricing(db, list, items) {
         return { variantId: item.variantId, unitPrice: Number(price.unit_price) };
     });
 }
-function parseCheckout(body, buyer) {
+function parseCheckout(db, body, buyer) {
     const input = checkoutInput.parse(body);
     uniqueVariants(input.items);
     input.items.sort((a, b) => a.variantId - b.variantId);
-    input.customer.email = buyer.email;
-    return input;
+    let contactEmail = buyer.email;
+    if (!contactEmail) {
+        const profile = application(db, buyer.id);
+        if (profile?.status !== 'approved' || typeof profile.email !== 'string') {
+            throw new HttpError(409, 'An approved business email is required for this order');
+        }
+        contactEmail = profile.email;
+    }
+    return { ...input, customer: { ...input.customer, email: contactEmail } };
 }
 function requested(db, row) {
     return {
@@ -159,12 +166,12 @@ export function createWholesaleRouter(db, settings = getConfig()) {
     });
     router.post('/wholesale/orders', buyerAccount, (req, res) => {
         const actor = req.user;
-        const input = parseCheckout(req.body, actor);
-        const inputJson = JSON.stringify(input);
         const key = requestKey(req);
         expireReservations(db);
         const order = transaction(db, () => {
             const list = approvedList(db, actor.id);
+            const input = parseCheckout(db, req.body, actor);
+            const inputJson = JSON.stringify(input);
             const prior = db.prepare('SELECT input_json, order_id FROM wholesale_order_retries WHERE user_id = ? AND request_key = ?').get(actor.id, key);
             if (prior) {
                 if (prior.input_json !== inputJson)
@@ -184,12 +191,12 @@ export function createWholesaleRouter(db, settings = getConfig()) {
             .all(req.user.id).map(row => requested(db, row)));
     });
     router.post('/wholesale/requests', buyerAccount, (req, res) => {
-        const input = parseCheckout(req.body, req.user);
-        const inputJson = JSON.stringify(input);
         const actorId = req.user.id;
         const key = req.get('Idempotency-Key') ? requestKey(req) : null;
         res.status(201).json(transaction(db, () => {
             const list = approvedList(db, actorId);
+            const input = parseCheckout(db, req.body, req.user);
+            const inputJson = JSON.stringify(input);
             const prior = key === null ? undefined : db.prepare('SELECT * FROM wholesale_requests WHERE user_id = ? AND request_key = ?').get(actorId, key);
             if (prior) {
                 if (prior.input_json !== inputJson)
@@ -303,7 +310,7 @@ export function createWholesaleRouter(db, settings = getConfig()) {
             const user = record(db, 'users', buyerId);
             if (!user.active || user.role !== 'customer')
                 throw new HttpError(409, 'The buyer account is inactive or unavailable');
-            const actor = { id: buyerId, name: String(user.name), email: String(user.email), role: 'customer' };
+            const actor = { id: buyerId, name: String(user.name), email: typeof user.email === 'string' ? user.email : null, role: 'customer' };
             const input = JSON.parse(String(row.input_json));
             const quote = row.quote_json ? JSON.parse(String(row.quote_json)) : null;
             if (quote && String(row.quote_expires_at) <= new Date().toISOString())

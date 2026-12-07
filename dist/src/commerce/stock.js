@@ -1,4 +1,4 @@
-import { all, audit, HttpError, one, run, transaction } from "./db.js";
+import { all, audit, HttpError, one, run, transaction } from "../db.js";
 export function changeStock(db, entry) {
     const { variantId, locationId, onHandDelta, reservedDelta, reason, actorId, orderId } = entry;
     if (!Number.isSafeInteger(onHandDelta) || !Number.isSafeInteger(reservedDelta) || !(onHandDelta || reservedDelta)) {

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { hashPassword } from "./auth.js";
+import { hashPassword } from "./auth/auth.js";
 import { getConfig } from "./config.js";
 import { audit, migrate, one, openDatabase, run, transaction } from "./db.js";
 const credentials = z.object({

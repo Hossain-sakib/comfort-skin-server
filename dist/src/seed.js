@@ -1,8 +1,8 @@
 import { pathToFileURL } from 'node:url';
-import { hashPassword } from "./auth.js";
+import { hashPassword } from "./auth/auth.js";
 import { getConfig } from "./config.js";
 import { migrate, one, openDatabase, run, transaction } from "./db.js";
-import { changeStock } from "./stock.js";
+import { changeStock } from "./commerce/stock.js";
 const styles = [
     {
         slug: 'essential-trunk', prefix: 'CS-ET', name: 'Essential Trunk',
