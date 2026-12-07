@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
-import { all, HttpError, one } from './db.ts';
+import { all, HttpError, one } from '../db.ts';
 
 type Group = { id: number; slug: string; name: string; description: string };
 type ProductRow = {

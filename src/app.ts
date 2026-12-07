@@ -3,11 +3,16 @@ import { extname } from 'node:path';
 import express from 'express';
 import type { ErrorRequestHandler, RequestHandler, Router } from 'express';
 import { ZodError } from 'zod';
-import { createAuthRouter, sessionMiddleware } from './auth.ts';
-import { createCatalogRouter } from './catalog.ts';
-import { createCommerceRouter } from './commerce.ts';
+import { createAuthRouter, sessionMiddleware } from './auth/auth.ts';
+import { createCatalogRouter } from './catalog/catalog.ts';
+import { createCommerceRouter } from './commerce/orders.ts';
 import type { Config } from './config.ts';
+import { createContactAuth } from './auth/contact-auth.ts';
 import { HttpError } from './db.ts';
+import { createMailer } from './integrations/mailer.ts';
+import type { Mailer } from './integrations/mailer.ts';
+import { createSmsSender } from './integrations/sms.ts';
+import type { SmsSender } from './integrations/sms.ts';
 
 const handleError: ErrorRequestHandler = (error, _req, res, next) => {
   if (res.headersSent) { next(error); return; }
@@ -34,8 +39,10 @@ const notFound: RequestHandler = (_req, res) => {
   res.status(404).json({ error: 'This route was not found.' });
 };
 
-export function createApp(db: DatabaseSync, config: Config, extensions: Router[] = []) {
+export function createApp(db: DatabaseSync, config: Config, extensions: Router[] = [],
+    delivery: { mailer?: Mailer; sms?: SmsSender } = { mailer: createMailer(), sms: createSmsSender() }) {
   const app = express();
+  const contact = createContactAuth(db, config, delivery);
   app.disable('x-powered-by');
   app.use((_req, res, next) => {
     res.set('X-Content-Type-Options', 'nosniff');
@@ -65,12 +72,12 @@ export function createApp(db: DatabaseSync, config: Config, extensions: Router[]
     }
     next();
   });
-  app.use('/api', express.json({ limit: '128kb' }), sessionMiddleware(db));
+  app.use('/api', express.json({ limit: '128kb' }), sessionMiddleware(db, config));
   app.get('/api/health', (_req, res) => {
     db.prepare('SELECT 1').get();
     res.json({ status: 'ok', currency: 'BDT' });
   });
-  app.use('/api', createAuthRouter(db, config), createCatalogRouter(db), createCommerceRouter(db, config), ...extensions);
+  app.use('/api', createAuthRouter(db, config), contact.router, createCatalogRouter(db), createCommerceRouter(db, config, contact.methods), ...extensions);
   app.use('/api', notFound);
 
   const storefrontDir = config.storefrontDir;

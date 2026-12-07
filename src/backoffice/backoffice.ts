@@ -1,9 +1,10 @@
 import { Router } from 'express'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { z } from 'zod'
-import { requireRoles } from './auth.ts'
-import { audit, HttpError, run, transaction } from './db.ts'
-import { changeStock, getOrder } from './commerce.ts'
+import { hashPassword, requireRoles } from '../auth/auth.ts'
+import { emailContact } from '../auth/contact.ts'
+import { audit, HttpError, run, transaction } from '../db.ts'
+import { changeStock, getOrder } from '../commerce/orders.ts'
 import { id, money, optionalText, parsePatch, quantity, record, requestKey, rowJson, shortText, sku, slug, uniqueVariants } from './backoffice-utils.ts'
 import type { Row } from './backoffice-utils.ts'
 
@@ -49,6 +50,10 @@ const adjustmentInput = z.object({
 })
 const roles = ['admin', 'inventory', 'orders', 'finance', 'marketing', 'customer'] as const
 const userInput = z.object({ role: z.enum(roles).optional(), active: z.boolean().optional() })
+const staffInput = z.object({
+  name: z.string().trim().min(2).max(100), email: emailContact, password: z.string().min(12).max(128),
+  role: z.enum(roles).exclude(['customer']),
+})
 
 function productDetails(db: DatabaseSync, row: Row) {
   return {
@@ -315,17 +320,46 @@ export function createBackofficeRouter(db: DatabaseSync) {
   })
   router.get('/admin/customers', orderReaders, (_req, res) => {
     res.json(db.prepare(`
-      SELECT u.id, u.email, u.name, u.active, COUNT(o.id) AS order_count,
+      WITH matched_orders AS (
+        SELECT o.*, COALESCE(o.customer_id, u.id) AS account_id
+        FROM orders o LEFT JOIN users u ON o.customer_id IS NULL AND u.role = 'customer'
+        AND u.email = NULLIF(o.email, '')
+      )
+      SELECT u.id, u.email, u.phone, u.name, u.active, COUNT(o.id) AS order_count,
              COALESCE(SUM(o.total), 0) AS order_total, MAX(o.created_at) AS last_order_at
-      FROM users u LEFT JOIN orders o ON lower(o.email) = lower(u.email) WHERE u.role = 'customer' GROUP BY u.id
+      FROM users u LEFT JOIN matched_orders o ON o.account_id = u.id WHERE u.role = 'customer' GROUP BY u.id
       UNION ALL
-      SELECT NULL, o.email, MAX(o.customer_name), 1, COUNT(*), SUM(o.total), MAX(o.created_at)
-      FROM orders o LEFT JOIN users u ON lower(u.email) = lower(o.email) WHERE u.id IS NULL GROUP BY lower(o.email)
+      SELECT NULL, MAX(NULLIF(o.email, '')), MAX(o.phone), MAX(o.customer_name), 1, COUNT(*), SUM(o.total), MAX(o.created_at)
+      FROM matched_orders o WHERE o.account_id IS NULL GROUP BY COALESCE(NULLIF(lower(o.email), ''), o.phone)
       ORDER BY last_order_at DESC
     `).all().map(rowJson))
   })
+  router.get('/admin/customers/:id', orderReaders, (req, res) => {
+    const customerId = id.parse(req.params.id)
+    const customer = db.prepare(`SELECT id, name, email, phone, active, created_at FROM users
+      WHERE role = 'customer' AND id = ?`).get(customerId)
+    if (!customer) throw new HttpError(404, 'Customer was not found')
+    const orders = db.prepare(`SELECT code, channel, status, payment_status, total, created_at
+      FROM orders WHERE customer_id = ? OR (customer_id IS NULL AND NULLIF(email, '') = ?)
+      ORDER BY id DESC LIMIT 50`).all(customerId, customer.email ?? null).map(rowJson)
+    res.json({ ...rowJson(customer), recentOrders: orders })
+  })
   router.get('/admin/users', administrator, (_req, res) => {
     res.json(db.prepare('SELECT id, email, name, role, active, created_at FROM users ORDER BY id').all().map(rowJson))
+  })
+  router.post('/admin/users', administrator, (req, res) => {
+    const input = staffInput.parse(req.body)
+    const passwordHash = hashPassword(input.password)
+    const staff = transaction(db, () => {
+      if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(input.email)) {
+        throw new HttpError(409, 'An account already uses that email.')
+      }
+      const staffId = Number(run(db, 'INSERT INTO users (email,name,password_hash,role) VALUES (?, ?, ?, ?)',
+        input.email, input.name, passwordHash, input.role).lastInsertRowid)
+      audit(db, { actorId: req.user!.id, action: 'create_staff', entity: 'user', entityId: staffId, details: { role: input.role } })
+      return { id: staffId, email: input.email, name: input.name, role: input.role, active: true }
+    })
+    res.status(201).json(staff)
   })
   router.patch('/admin/users/:id', administrator, (req, res) => {
     const targetId = id.parse(req.params.id)
@@ -335,6 +369,10 @@ export function createBackofficeRouter(db: DatabaseSync) {
       const target = record(db, 'users', targetId)
       if (targetId === actorId && (values.role && values.role !== 'admin' || values.active === false)) {
         throw new HttpError(409, 'You cannot remove your own administrator access')
+      }
+      if (values.role && values.role !== 'customer' && target.role === 'customer'
+          && (!target.email || !String(target.password_hash).startsWith('scrypt:'))) {
+        throw new HttpError(409, 'Staff access requires an email and password sign-in.')
       }
       if (values.role && values.role !== target.role || values.active === false) {
         run(db, 'DELETE FROM sessions WHERE user_id = ?', targetId)

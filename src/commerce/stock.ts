@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { all, audit, HttpError, one, run, transaction } from './db.ts';
+import { all, audit, HttpError, one, run, transaction } from '../db.ts';
 
 interface StockBalance {
   on_hand: number;

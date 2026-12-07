@@ -1,16 +1,22 @@
 import { createApp } from './app.ts';
-import { createBackofficeRouter } from './backoffice.ts';
+import { createBackofficeRouter } from './backoffice/backoffice.ts';
 import { getConfig } from './config.ts';
 import { migrate, openDatabase } from './db.ts';
-import { createPromotionRouter } from './promotions.ts';
-import { expireReservations } from './stock.ts';
-import { createWholesaleRouter } from './wholesale.ts';
+import { createPromotionRouter } from './backoffice/promotions.ts';
+import { createSalesAnalyticsRouter } from './backoffice/sales-analytics.ts';
+import { expireReservations } from './commerce/stock.ts';
+import { createWholesaleRouter } from './commerce/wholesale.ts';
 
 const config = getConfig();
 const db = openDatabase(config.databasePath);
 migrate(db);
 expireReservations(db);
-const app = createApp(db, config, [createBackofficeRouter(db), createPromotionRouter(db), createWholesaleRouter(db, config)]);
+const app = createApp(db, config, [
+  createBackofficeRouter(db),
+  createPromotionRouter(db),
+  createWholesaleRouter(db, config),
+  createSalesAnalyticsRouter(db),
+]);
 const server = app.listen(config.port, config.host, () => {
   console.log(`Comfort Skin API listening on http://${config.host}:${config.port}`);
 });

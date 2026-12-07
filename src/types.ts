@@ -4,7 +4,9 @@ export type Role = typeof roles[number];
 export interface User {
   id: number;
   name: string;
-  email: string;
+  email: string | null;
+  phone?: string | null;
+  contactVerified?: boolean;
   role: Role;
 }
 

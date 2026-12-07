@@ -1,7 +1,7 @@
 import type { Request } from 'express'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { z } from 'zod'
-import { HttpError } from './db.ts'
+import { HttpError } from '../db.ts'
 
 export type Row = Record<string, SQLOutputValue>
 export const id = z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER)

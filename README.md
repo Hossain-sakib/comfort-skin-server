@@ -2,6 +2,15 @@
 
 Express and TypeScript power the Bangladesh storefront and operations workspace. Node.js 24 or later provides SQLite. Currency values are integer paisa. Delivery addresses use Bangladesh divisions, districts, and mobile numbers. The client presents campaign scheduling in Asia/Dhaka.
 
+## Server layout
+
+- `src/auth/` handles account and staff sign-in, sessions, and checkout contact verification.
+- `src/catalog/` serves products, variants, collections, and categories to the storefront.
+- `src/commerce/` handles orders, wholesale, reservations, and stock movements.
+- `src/backoffice/` provides management routes, promotions, and sales reporting.
+- `src/integrations/` contains the email and SMS delivery adapters.
+- `src/app.ts` connects the feature routers. `src/server.ts` opens the database and starts the API.
+
 ## Local demo
 
 ```sh
@@ -51,6 +60,8 @@ Point the local API at the same database and use an administrator, inventory, or
 | `UPLOAD_DIR` | Persistent storage for uploaded media. Defaults to a directory beside workspace data. |
 | `ALLOWED_ORIGINS` | Comma-separated trusted frontend origins for cross-origin operation. Prefer a same-origin API proxy. |
 | `COOKIE_SECURE` | Use HTTPS in production. The default is secure in production. |
+| `CONTACT_VERIFICATION_REQUIRED` | Set `true` to test the production checkout flow locally. Production always requires verification. |
+| `CONTACT_OTP_SECRET` | Random server secret of at least 32 characters. Required when either code delivery provider is configured. |
 | `RESERVATION_MINUTES` | Reservation duration for unprocessed and unpaid orders. |
 | `SHIPPING_FEE_MINOR` | Flat demo shipping fee in paisa. |
 | `DEMO_PASSWORD` | Local fixture password used during seed only. |
@@ -66,12 +77,26 @@ Set `DATABASE_PATH`, `UPLOAD_DIR`, and `ALLOWED_ORIGINS` in the app environment.
 
 After restarting the app, verify `/`, `/admin`, and `/api/health` on the Comfort Skin domain. Check an unknown API path returns a JSON 404 and a public browser has a valid HTTPS certificate.
 
+## Checkout verification
+
+Shoppers confirm either an email address or a Bangladesh mobile number with one short-lived code. The account and order are created together after successful checkout. Returning shoppers sign in with a code sent to their account contact. Staff continue to use password sign-in at `/admin`. Email is optional for phone checkout. A mobile number is also used for courier delivery when the shopper verifies by email.
+
+Configure one or both delivery methods on the Comfort Skin app. Checkout offers only configured methods. To offer customers a choice, configure both.
+
+| Method | Hosting environment variables |
+|---|---|
+| Email | `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, optionally `SMTP_PORT`, `SMTP_SECURE`, and `EMAIL_FROM`. The default sender is `shop@comfortskinbd.com`. |
+| SMS | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_MESSAGING_SERVICE_SID` or `TWILIO_FROM`. The sender must be approved for the intended Bangladesh recipients. |
+
+Generate the OTP secret with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` on a trusted machine and save it with the other app settings. Use separate credentials for this store. Code requests and guesses are limited, and a shopper may have up to three retail orders awaiting shipment at once. Deployment is possible before sending is configured, with verification-dependent checkout unavailable until a sender is set up.
+
 ## Operations
 
 - Reserve stock when retail and wholesale orders are placed. Shipment issues the reservation. Eligible cancellation and expiry release it. Returns require an explicit restock decision and use the same movement ledger.
 - Order fulfillment and payment statuses are separate. Cash on delivery requires delivery before collection can be recorded. Record manual payment before shipping. Finance can record full or partial refunds and export reconciliation data.
-- Live mobile payment providers are disabled. To add bKash, Nagad, or Rocket, extend the payment-provider interface in `src/commerce.ts` and add the provider's verified callback handler. Validate the provider's signature against the raw request, verify the order, currency and amount, persist each provider event ID uniquely, and reconcile in the same transaction as payment state. Configure provider credentials on the host.
+- Live mobile payment providers are disabled. To add bKash, Nagad, or Rocket, extend the payment-provider interface in `src/commerce/orders.ts` and add the provider's verified callback handler. Validate the provider's signature against the raw request, verify the order, currency and amount, persist each provider event ID uniquely, and reconcile in the same transaction as payment state. Configure provider credentials on the host.
 - A printable invoice is available from the order details. Reports export CSV for sales, inventory, trade orders, and receivables. Marketing can schedule banners, upload images, and set product- or collection-level discount eligibility.
+- The sales overview reports daily booked orders, collections, and refunds in Asia/Dhaka. Collection and refund figures use the payment event date.
 
 ## Check
 

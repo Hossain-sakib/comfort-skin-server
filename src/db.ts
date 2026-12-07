@@ -56,11 +56,25 @@ export function migrate(db: DatabaseSync) {
   const migrationPath = existsSync(sourcePath) ? sourcePath : resolve(import.meta.dirname, '../../migrations');
   db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
   for (const name of readdirSync(migrationPath).filter((file) => /^\d+.*\.sql$/.test(file)).sort()) {
-    transaction(db, () => {
-      if (one(db, 'SELECT name FROM schema_migrations WHERE name = ?', name)) return;
-      db.exec(readFileSync(resolve(migrationPath, name), 'utf8'));
-      run(db, 'INSERT INTO schema_migrations (name) VALUES (?)', name);
-    });
+    if (one(db, 'SELECT name FROM schema_migrations WHERE name = ?', name)) continue;
+    const sql = readFileSync(resolve(migrationPath, name), 'utf8');
+    const rebuildsForeignKeyTable = /^-- foreign-key-rebuild\r?\n/.test(sql);
+    if (rebuildsForeignKeyTable && db.isTransaction) {
+      throw new Error(`Migration ${name} must start outside a transaction.`);
+    }
+    try {
+      if (rebuildsForeignKeyTable) db.exec('PRAGMA foreign_keys = OFF');
+      transaction(db, () => {
+        if (one(db, 'SELECT name FROM schema_migrations WHERE name = ?', name)) return;
+        db.exec(sql);
+        if (rebuildsForeignKeyTable && one(db, 'PRAGMA foreign_key_check')) {
+          throw new Error(`Migration ${name} would break foreign-key references.`);
+        }
+        run(db, 'INSERT INTO schema_migrations (name) VALUES (?)', name);
+      });
+    } finally {
+      if (rebuildsForeignKeyTable) db.exec('PRAGMA foreign_keys = ON');
+    }
   }
 }
 

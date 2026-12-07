@@ -1,9 +1,9 @@
 import { pathToFileURL } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
-import { hashPassword } from './auth.ts';
+import { hashPassword } from './auth/auth.ts';
 import { getConfig } from './config.ts';
 import { migrate, one, openDatabase, run, transaction } from './db.ts';
-import { changeStock } from './stock.ts';
+import { changeStock } from './commerce/stock.ts';
 import type { Role } from './types.ts';
 
 const styles = [

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { hashPassword } from './auth.ts';
+import { hashPassword } from './auth/auth.ts';
 import { getConfig } from './config.ts';
 import { audit, migrate, one, openDatabase, run, transaction } from './db.ts';
 
