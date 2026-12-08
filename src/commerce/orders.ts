@@ -27,17 +27,19 @@ const optionalField = z.string().trim().max(120).optional();
 const paymentMethod = z.enum(['cod', 'manual']);
 const discountCode = z.string().trim().max(40).transform((code) => code.toUpperCase()).optional();
 
+const mixedPacks = z.array(z.object({ variantIds: z.tuple([id, id, id]), quantity: z.number().int().min(1).max(99) })).max(33).optional();
+
 const quoteInput = z.object({ items, discountCode });
 const orderInput = z.object({
   items,
   customer: z.object({ name: field, phone, email }),
   address: z.object({ line1: field, line2: optionalField, area: field, city: field, district: field, postalCode: optionalField, division: optionalField }),
-  paymentMethod, discountCode,
+  paymentMethod, discountCode, mixedPacks,
 });
 const retailInput = z.object({
   items,
   address: z.object({ name: field, phone, email, street: field, line2: optionalField, area: field, district: field, division: field, postalCode: optionalField }),
-  paymentMethod, discountCode, expectedTotal: amount.optional(),
+  paymentMethod, discountCode, mixedPacks, expectedTotal: amount.optional(),
 });
 
 type OrderInput = z.input<typeof orderInput>;
@@ -50,6 +52,7 @@ interface OrderRow {
   address: string; status: 'placed' | 'processing' | 'shipped' | 'delivered' | 'cancelled' | 'expired' | 'returned';
   channel: Channel; payment_method: PaymentMethod; payment_status: PaymentStatus;
   subtotal: number; discount: number; shipping: number; total: number; discount_code: string | null;
+  packing_instructions: string;
   carrier: string | null; tracking_number: string | null;
   expires_at: number; created_at: string; updated_at: string;
 }
@@ -96,6 +99,7 @@ export function getOrder(db: DatabaseSync, orderId: number) {
     status: order.status, paymentMethod: order.payment_method, paymentStatus: order.payment_status,
     subtotal: order.subtotal, discount: order.discount, shipping: order.shipping, total: order.total, discountCode: order.discount_code,
     createdAt: isoDate(order.created_at), updatedAt: isoDate(order.updated_at), expiresAt: new Date(order.expires_at).toISOString(),
+    packingInstructions: order.packing_instructions || undefined,
     carrier: order.carrier, trackingNumber: order.tracking_number,
     customer: { id: order.customer_id, name: order.customer_name, email: order.email, phone: order.phone },
     address: JSON.parse(order.address) as z.output<typeof orderInput>['address'],
@@ -182,6 +186,21 @@ export function placeOrder(db: DatabaseSync, options: {
     }
     const allowDemo = options.exchangeFor !== undefined || settings.environment !== 'production';
     const lines = prepareLines(db, input.items, channel, allowDemo, options.priceLines);
+    const remaining = new Map(lines.map((line) => [line.id, line.quantity]));
+    const packingInstructions = (input.mixedPacks ?? []).map(({ variantIds, quantity }) => {
+      const pairs = variantIds.map((variantId) => {
+        const line = lines.find((candidate) => candidate.id === variantId);
+        const available = remaining.get(variantId) ?? 0;
+        if (!line || line.pack_size !== 1 || available < quantity) throw new HttpError(400, 'The mixed box does not match the selected pairs.');
+        remaining.set(variantId, available - quantity);
+        return line;
+      });
+      const [first, ...rest] = pairs;
+      if (!first || rest.some((line) => line.product_id !== first.product_id || line.size !== first.size)) {
+        throw new HttpError(400, 'Each mixed box must contain pairs of the same product and size.');
+      }
+      return `${quantity} × mixed box, ${first.product_name}, ${first.size} — ${pairs.map((pair) => pair.color).join(' / ')}`;
+    }).join('\n');
     const codeForPricing = channel === 'retail' && !options.exchangeFor ? input.discountCode : undefined;
     const { subtotal, discount, reduction, shipping, total } = priceOrder(db, lines, options.exchangeFor ? 0 : settings.shippingFee, codeForPricing);
     if (options.expectedTotal !== undefined && options.expectedTotal !== total) {
@@ -190,9 +209,9 @@ export function placeOrder(db: DatabaseSync, options: {
     const code = 'CS-' + randomBytes(10).toString('hex').toUpperCase();
     const expiry = Date.now() + settings.reservationMinutes * 60_000;
     const insert = run(db, `INSERT INTO orders (code, customer_id, customer_name, email, phone, address, channel, payment_method,
-      payment_status, subtotal, discount, shipping, total, discount_code, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      payment_status, subtotal, discount, shipping, total, discount_code, expires_at, packing_instructions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     code, options.customerId === undefined ? options.actor?.id ?? null : options.customerId, input.customer.name, input.customer.email, input.customer.phone, JSON.stringify(input.address), channel,
-    input.paymentMethod, paymentProviders[input.paymentMethod].initialState(total), subtotal, reduction, shipping, total, discount ? input.discountCode ?? null : null, expiry);
+    input.paymentMethod, paymentProviders[input.paymentMethod].initialState(total), subtotal, reduction, shipping, total, discount ? input.discountCode ?? null : null, expiry, packingInstructions);
     const orderId = Number(insert.lastInsertRowid);
     for (const line of lines) {
       const insertLine = run(db, `INSERT INTO order_lines (order_id, variant_id, sku, product_name, color, size, pack_size, quantity, unit_price)
@@ -371,7 +390,7 @@ export function createCommerceRouter(db: DatabaseSync, config: Config, verificat
     const orderOptions = {
       input: { items: input.items, customer,
         address: { ...address, line1: street, city: district, district },
-        paymentMethod: input.paymentMethod, discountCode: input.discountCode },
+        paymentMethod: input.paymentMethod, discountCode: input.discountCode, mixedPacks: input.mixedPacks },
       actor: req.user, idempotencyKey: req.get('Idempotency-Key'), settings: config, expectedTotal: input.expectedTotal,
     };
     if (!config.contactVerificationRequired) {
