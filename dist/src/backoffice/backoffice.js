@@ -4,7 +4,7 @@ import { hashPassword, requireRoles } from "../auth/auth.js";
 import { emailContact } from "../auth/contact.js";
 import { audit, HttpError, run, transaction } from "../db.js";
 import { changeStock, getOrder } from "../commerce/orders.js";
-import { seedCatalogDrafts, unassignedCatalogSize } from "../seed-catalog-drafts.js";
+import { catalogPreviewAction, publishCatalogPreview, seedCatalogDrafts, unassignedCatalogSize } from "../seed-catalog-drafts.js";
 import { id, money, optionalText, parsePatch, quantity, record, requestKey, rowJson, shortText, sku, slug, uniqueVariants } from "./backoffice-utils.js";
 const categoryInput = z.object({
     name: shortText, slug, description: optionalText, active: z.boolean().default(true),
@@ -54,8 +54,15 @@ const staffInput = z.object({
     role: z.enum(roles).exclude(['customer']),
 });
 function productDetails(db, row) {
+    const availability = db.prepare(`SELECT c.active AS categoryActive,
+    EXISTS (SELECT 1 FROM variants WHERE product_id = ? AND active = 1) AS hasVariant,
+    EXISTS (SELECT 1 FROM audit_log WHERE entity = 'product' AND entity_id = ? AND action = ?) AS hasPreview
+    FROM categories c WHERE c.id = ?`).get(Number(row.id), String(row.id), catalogPreviewAction, Number(row.category_id));
+    const storefrontStatus = row.demo ? 'Demo' : !row.active ? 'Draft' : !availability?.categoryActive ? 'Category inactive'
+        : availability.hasVariant ? 'Published' : availability.hasPreview ? 'Preview' : 'No active variants';
     return {
         ...rowJson(row),
+        storefrontStatus,
         images: JSON.parse(String(row.images)),
         collectionIds: db.prepare('SELECT collection_id FROM product_collections WHERE product_id = ? ORDER BY collection_id').all(Number(row.id))
             .map(link => Number(link.collection_id)),
@@ -144,6 +151,9 @@ export function createBackofficeRouter(db) {
     router.post('/admin/products/import-photographed-drafts', inventoryStaff, (req, res) => {
         const created = seedCatalogDrafts(db, req.user.id);
         res.json({ created });
+    });
+    router.post('/admin/products/publish-catalog-preview', inventoryStaff, (req, res) => {
+        res.json(publishCatalogPreview(db, req.user.id));
     });
     const resourceRoutes = [
         { route: 'categories', table: 'categories', schema: categoryInput, read: catalogStaff, write: catalogStaff },

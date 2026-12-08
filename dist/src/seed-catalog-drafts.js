@@ -1,7 +1,8 @@
+import { statSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { changeStock } from "./commerce/stock.js";
 import { getConfig } from "./config.js";
-import { audit, migrate, one, openDatabase, run, transaction } from "./db.js";
+import { all, audit, migrate, one, openDatabase, run, transaction } from "./db.js";
 const brands = [
     {
         slug: 'jockey',
@@ -49,6 +50,7 @@ const brands = [
     },
 ];
 const importAction = 'seed_catalog_draft';
+export const catalogPreviewAction = 'publish_catalog_preview';
 const openingPieces = 10_000;
 const unitPrice = 10_000;
 const threePiecePacks = Math.floor(openingPieces / 2 / 3);
@@ -119,15 +121,46 @@ export function seedCatalogDrafts(db, actorId) {
         return created;
     });
 }
+export function publishCatalogPreview(db, actorId) {
+    return transaction(db, () => {
+        const created = seedCatalogDrafts(db, actorId);
+        const listings = all(db, `SELECT p.id, p.category_id FROM products p
+      WHERE p.demo = 0
+        AND EXISTS (SELECT 1 FROM audit_log a WHERE a.entity = 'product' AND a.entity_id = CAST(p.id AS TEXT) AND a.action = ?)
+        AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.entity = 'product' AND a.entity_id = CAST(p.id AS TEXT) AND a.action = ?)
+        AND NOT EXISTS (SELECT 1 FROM variants v WHERE v.product_id = p.id AND v.active = 1)`, importAction, catalogPreviewAction);
+        for (const listing of listings) {
+            run(db, 'UPDATE categories SET active = 1 WHERE id = ? AND active = 0', listing.category_id);
+            run(db, `UPDATE collections SET active = 1 WHERE active = 0
+        AND id IN (SELECT collection_id FROM product_collections WHERE product_id = ?)
+        AND EXISTS (SELECT 1 FROM audit_log a WHERE a.entity = 'collection' AND a.entity_id = CAST(collections.id AS TEXT) AND a.action = ?)`, listing.id, importAction);
+            run(db, 'UPDATE products SET active = 1 WHERE id = ? AND active = 0', listing.id);
+            audit(db, { actorId, action: catalogPreviewAction, entity: 'product', entityId: listing.id });
+        }
+        return { created, published: listings.length };
+    });
+}
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     const config = getConfig();
-    if (config.environment === 'production')
-        throw new Error('Use the Products dashboard to import catalog drafts in production.');
+    const publish = process.argv.includes('--publish-preview');
+    if (config.environment === 'production') {
+        if (!publish)
+            throw new Error('Use the Products dashboard to import private drafts in production.');
+        if (!process.env.DATABASE_PATH || !statSync(config.databasePath, { throwIfNoEntry: false })?.isFile()) {
+            throw new Error('Set DATABASE_PATH to the existing Comfort Skin database before publishing the catalog preview.');
+        }
+    }
     const db = openDatabase(config.databasePath);
     try {
         migrate(db);
-        const created = seedCatalogDrafts(db);
-        console.log(`Created ${created} inactive trunk listings for staff review.`);
+        if (publish) {
+            const { created, published } = publishCatalogPreview(db);
+            console.log(`Imported ${created} trunk listings. Published ${published} new catalog previews.`);
+        }
+        else {
+            const created = seedCatalogDrafts(db);
+            console.log(`Created ${created} inactive trunk listings for staff review.`);
+        }
     }
     finally {
         db.close();

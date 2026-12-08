@@ -39,6 +39,18 @@ cp "$cs_stage/release/storefront/index.html" "$cs_app/storefront/index.html"
 
 This update uses the installed runtime dependencies. If `cmp` reports a difference, check the installed version before copying files. After the copy succeeds, restart the **comfortskinbd.com** Node.js app and follow the verification steps below.
 
+## Publish the catalog previews
+
+Choose **Catalog → Products → Publish catalog previews** in the staff dashboard, or run this command in the **comfortskinbd.com** Terminal after copying the update. It uses the live Comfort Skin database and imports the 26 identified styles and their brand collections.
+
+```sh
+cd "$HOME/websites/comfortskinbd.com/comfort-skin-live" &&
+NODE_ENV=production DATABASE_PATH="$HOME/comfort-skin-data/comfort-skin.sqlite" \
+npx --yes node@24 dist/src/seed-catalog-drafts.js --publish-preview
+```
+
+The preview shows each style and its pack prices. Add the original product photos in **Products** and enter actual sizes in **Variants** before activating the SKUs. Repeating the command preserves edited listings and inventory and respects previews a staff member has unpublished.
+
 ## App settings
 
 In the **Node.js** page for Comfort Skin, create an app with these settings.
@@ -77,6 +89,6 @@ Checkout requires one verified contact. Configure both senders if shoppers shoul
 Start or restart the Comfort Skin app. Check `/`, `/admin`, and `/api/health` over HTTPS. The app applies SQL migrations on startup and starts with an empty catalog on a fresh database.
 
 1. Use the [administrator setup instructions](https://github.com/Hossain-sakib/comfort-skin-server/tree/codex/comfort-skin-launch#same-origin-hosting-with-passenger) to create the first staff account if needed.
-2. In `/admin`, use **Catalog → Products** to import the 26 Jockey, Tommy Hilfiger, and Calvin Klein draft listings. Each draft starts with a ৳100 single and a ৳300 box of three. Its opening inventory allocates the 10,000 pieces to 5,002 singles and 1,666 boxes. Add the original photos and confirmed sizes and adjust the inventory allocations in **Inventory** before activating the applicable products and variants.
+2. In `/admin`, review the 26 Jockey, Tommy Hilfiger, and Calvin Klein listings. Each starts with a ৳100 single and a ৳300 box of three. Its opening inventory allocates the 10,000 pieces to 5,002 singles and 1,666 boxes. Use **Import photographed styles** if you want to create private drafts. Add the original photos and confirmed sizes and adjust allocations in **Inventory** before activating the applicable variants.
 3. In **Marketing → Campaign banners**, upload approved desktop and mobile images. Publish the home campaign with its headline, destination, and image descriptions.
 4. Check `/api/checkout/settings` for the configured verification methods. Test delivery with each sender shoppers can select, then confirm the order, stock reservation, and account history. Cash on delivery and manual payment are available. bKash, Nagad, and Rocket require the approved merchant integration.
