@@ -1,10 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { extname } from 'node:path';
 import express from 'express';
 import type { ErrorRequestHandler, RequestHandler, Router } from 'express';
 import { ZodError } from 'zod';
 import { createAuthRouter, sessionMiddleware } from './auth/auth.ts';
 import { createCatalogRouter } from './catalog/catalog.ts';
+import { createStorefrontRouter } from './catalog/storefront.ts';
 import { createCommerceRouter } from './commerce/orders.ts';
 import type { Config } from './config.ts';
 import { createContactAuth } from './auth/contact-auth.ts';
@@ -82,11 +82,7 @@ export function createApp(db: DatabaseSync, config: Config, extensions: Router[]
 
   const storefrontDir = config.storefrontDir;
   if (storefrontDir) {
-    app.use(express.static(storefrontDir));
-    app.get('/{*path}', (req, res, next) => {
-      if (extname(req.path) || !req.accepts('html')) return next();
-      res.sendFile('index.html', { root: storefrontDir });
-    });
+    app.use(createStorefrontRouter(db, storefrontDir, config.environment === 'production'));
   }
 
   app.use(notFound);

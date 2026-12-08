@@ -8,9 +8,46 @@ import test from 'node:test';
 import { createApp } from '../src/app.ts';
 import { getConfig } from '../src/config.ts';
 import { migrate, openDatabase } from '../src/db.ts';
+import { publishCatalogPreview } from '../src/seed-catalog-drafts.ts';
 
 const index = '<!doctype html><title>Comfort Skin test storefront</title><main id="root"></main>';
 const script = 'export const fixture = true;';
+
+test('production renders catalog metadata and a sitemap for published pages', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'comfort-skin-seo-'));
+  const db = openDatabase(':memory:');
+  let server;
+  try {
+    await writeFile(join(directory, 'index.html'), '<!doctype html><head><title>Store</title><meta name="description" content="Store"><!-- page-metadata --></head><div id="root"></div>');
+    migrate(db);
+    assert.equal(publishCatalogPreview(db).published, 26);
+    const config = getConfig({ NODE_ENV: 'production', STOREFRONT_DIR: directory });
+    server = createApp(db, config, [], {}).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const request = (path) => fetch(origin + path, { headers: { Accept: 'text/html' }, signal: AbortSignal.timeout(5_000) });
+    const shop = await (await request('/shop?pack=3')).text();
+    assert.match(shop, /<link rel="canonical" href="https:\/\/comfortskinbd.com\/shop">/);
+    const slug = 'jockey-trunks-navy-tonal';
+    const product = await (await request(`/products/${slug}`)).text();
+    assert.match(product, /<title>Jockey Men’s Trunks – Navy with Tonal Waistband \| Comfort Skin<\/title>/);
+    assert.match(product, /Navy fabric with a dark navy waistband/);
+    const products = await (await request('/api/products')).json();
+    assert.equal(products.length, 26);
+    const sitemap = await (await request('/sitemap.xml')).text();
+    assert.match(sitemap, /<urlset /);
+    assert.match(sitemap, /\/collections\/brand-calvin-klein<\/loc>/);
+    assert.ok(sitemap.includes(`/products/${slug}</loc>`));
+    assert.doesNotMatch(sitemap, /\/admin|\/checkout/);
+    assert.match(await (await request('/robots.txt')).text(), /Disallow: \/admin/);
+    assert.match(await (await request('/admin')).text(), /noindex,follow/);
+    assert.equal((await request('/products/missing')).status, 404);
+  } finally {
+    if (server?.listening) await new Promise(resolve => server.close(resolve));
+    db.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('serves the compiled storefront while preserving asset and API routing', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'comfort-skin-storefront-'));

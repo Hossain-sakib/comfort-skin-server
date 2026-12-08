@@ -81,6 +81,8 @@ Set `DATABASE_PATH`, `UPLOAD_DIR`, and `ALLOWED_ORIGINS` in the app environment.
 
 After restarting the app, verify `/`, `/admin`, and `/api/health` on the Comfort Skin domain. Check an unknown API path returns a JSON 404 and a public browser has a valid HTTPS certificate.
 
+The same-origin storefront includes page titles, descriptions, canonical URLs and social metadata in the initial HTML. `/sitemap.xml` lists public pages and published products and collections. `/robots.txt` points to the sitemap and omits staff and account routes.
+
 ## Checkout verification
 
 Shoppers confirm either an email address or a Bangladesh mobile number with one short-lived code. The account and order are created together after successful checkout. Returning shoppers sign in with a code sent to their account contact. Staff continue to use password sign-in at `/admin`. Email is optional for phone checkout. A mobile number is also used for courier delivery when the shopper verifies by email.
