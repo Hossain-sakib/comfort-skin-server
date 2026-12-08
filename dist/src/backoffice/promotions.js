@@ -81,10 +81,15 @@ export function resolveDiscount(db, rawCode, lines) {
     SELECT 1 FROM product_collections pc JOIN discount_collections dc ON dc.collection_id = pc.collection_id
     WHERE pc.product_id = ? AND dc.discount_id = ? LIMIT 1
   `);
+    const sourceProduct = db.prepare('SELECT source_product_id FROM variant_catalog_sources WHERE variant_id = ?');
     const unrestricted = rule.productIds.length === 0 && rule.collectionIds.length === 0;
     const eligibleSubtotal = lines.reduce((subtotal, line) => {
-        const eligible = unrestricted || rule.productIds.includes(line.productId) || allowedProduct.get(line.productId, Number(row.id));
-        return subtotal + (eligible ? line.quantity * line.unitPrice : 0);
+        const lineTotal = line.quantity * line.unitPrice;
+        const matches = (productId) => rule.productIds.includes(productId) || allowedProduct.get(productId, Number(row.id));
+        if (unrestricted || matches(line.productId))
+            return subtotal + lineTotal;
+        const source = sourceProduct.get(line.variantId);
+        return subtotal + (source && matches(Number(source.source_product_id)) ? lineTotal : 0);
     }, 0);
     if (eligibleSubtotal <= 0)
         throw new HttpError(400, 'Discount code does not apply to this order');

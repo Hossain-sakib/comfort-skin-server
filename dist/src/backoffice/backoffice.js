@@ -9,7 +9,7 @@ import { id, money, optionalText, parsePatch, quantity, record, requestKey, rowJ
 const categoryInput = z.object({
     name: shortText, slug, description: optionalText, active: z.boolean().default(true),
 });
-const imageSource = z.string().max(1_000).refine(value => /^\/(?:media|api\/media)\/[\w./-]+$/.test(value) && !value.includes('..'));
+const imageSource = z.string().max(1_000).refine(value => /^\/(?:catalog|media|api\/media)\/[\w./-]+$/.test(value) && !value.includes('..'));
 const productInput = categoryInput.extend({
     categoryId: id,
     productType: shortText.default('underwear'),
@@ -17,7 +17,7 @@ const productInput = categoryInput.extend({
     fabric: optionalText,
     care: optionalText,
     sizeGuide: z.string().max(4_000).default(''),
-    images: z.array(z.object({ src: imageSource, alt: shortText })).max(20).default([]),
+    images: z.array(z.object({ src: imageSource, alt: shortText, kind: z.enum(['product', 'packaging']).optional(), color: z.string().trim().max(160).optional() })).max(200).default([]),
     featured: z.boolean().default(false),
     demo: z.boolean().default(false),
     collectionIds: z.array(id).max(30).default([]),
@@ -171,6 +171,9 @@ export function createBackofficeRouter(db) {
             return transaction(db, () => {
                 const existing = entityId ? record(db, table, entityId) : null;
                 const { collectionIds, ...values } = data;
+                if (table === 'products' && entityId && values.active && db.prepare('SELECT 1 FROM catalog_group_members WHERE source_product_id = ?').get(entityId)) {
+                    throw new HttpError(409, 'This colourway belongs to a grouped product. Publish the grouped product instead.');
+                }
                 if (table === 'locations' && entityId && values.active === false && db.prepare('SELECT 1 FROM stock WHERE location_id = ? AND (on_hand > 0 OR reserved > 0) LIMIT 1').get(entityId))
                     throw new HttpError(409, 'Move all stock out before disabling this location');
                 if (table === 'variants' && existing && values.productId && existing.product_id !== values.productId) {
@@ -191,7 +194,8 @@ export function createBackofficeRouter(db) {
             });
         }
         router.get(`/admin/${route}`, read, (_req, res) => {
-            res.json(db.prepare(`SELECT * FROM ${table} ORDER BY id DESC`).all().map(output));
+            const visible = table === 'products' ? ' WHERE id NOT IN (SELECT source_product_id FROM catalog_group_members)' : '';
+            res.json(db.prepare(`SELECT * FROM ${table}${visible} ORDER BY id DESC`).all().map(output));
         });
         router.get(`/admin/${route}/:id`, read, (req, res) => {
             res.json(output(record(db, table, id.parse(req.params.id))));

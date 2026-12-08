@@ -10,7 +10,8 @@ function productView(db, product) {
       JOIN product_collections pc ON pc.collection_id = c.id WHERE c.active = 1 AND pc.product_id = ? ORDER BY c.name`, product.id);
     const images = JSON.parse(product.images).map((entry) => {
         const src = typeof entry === 'string' ? entry : entry.src ?? entry.url ?? '';
-        return { src, url: src, alt: typeof entry === 'string' ? product.name : entry.alt || product.name };
+        return { src, url: src, alt: typeof entry === 'string' ? product.name : entry.alt || product.name,
+            ...(typeof entry === 'string' ? {} : { kind: entry.kind, color: entry.color }) };
     }).filter((entry) => entry.src);
     const preview = Boolean(product.preview && variants.length === 0);
     const packOptions = preview ? all(db, `SELECT pack_size AS pack, MIN(price) AS price FROM variants
@@ -38,13 +39,19 @@ export function findPublicProduct(db, slug, includeDemoProducts) {
     const row = one(db, publicProductQuery(includeDemoProducts) + ' AND p.slug = ?', slug);
     return row ? productView(db, row) : undefined;
 }
+export function findGroupedSlug(db, slug) {
+    return one(db, `SELECT target.slug, m.appearance FROM catalog_group_members m
+    JOIN products source ON source.id = m.source_product_id JOIN products target ON target.id = m.target_product_id
+    JOIN categories c ON c.id = target.category_id WHERE source.slug = ? AND target.active = 1 AND target.demo = 0 AND c.active = 1`, slug);
+}
 export function createCatalogRouter(db, includeDemoProducts) {
     const router = Router();
     router.get('/products', (_req, res) => {
         res.json(all(db, publicProductQuery(includeDemoProducts) + ' ORDER BY p.featured DESC, p.id').map((row) => productView(db, row)));
     });
     router.get('/products/:slug', (req, res) => {
-        const product = findPublicProduct(db, req.params.slug, includeDemoProducts);
+        const grouped = findGroupedSlug(db, req.params.slug);
+        const product = findPublicProduct(db, grouped?.slug ?? req.params.slug, includeDemoProducts);
         if (!product)
             throw new HttpError(404, 'Product was not found.');
         res.json(product);

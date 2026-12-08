@@ -22,19 +22,24 @@ tar -xzf "$stage/release.tar.gz" -C "$stage/release" --strip-components=1
 build=$stage/release
 test -f "$build/dist/src/server.js"
 test -f "$build/storefront/index.html"
+test -f "$build/catalog-media.json"
+test -d "$build/storefront/catalog"
 cmp "$build/package-lock.json" "$app/package-lock.json"
 
 cp -a "$build/dist/." "$app/dist/"
 cp -a "$build/migrations/." "$app/migrations/"
 cp -a "$build/storefront/assets/." "$app/storefront/assets/"
 cp -a "$build/storefront/brand/." "$app/storefront/brand/"
+mkdir -p "$app/storefront/catalog"
+cp -a "$build/storefront/catalog/." "$app/storefront/catalog/"
+install -m 644 "$build/catalog-media.json" "$app/catalog-media.json"
 
 cd "$app"
 export NODE_ENV=production DATABASE_PATH="$database"
 if command -v node >/dev/null && [[ $(node -p 'Number(process.versions.node.split(".")[0]) >= 24') == true ]]; then
-  node dist/src/seed-catalog-drafts.js --publish-preview
+  node dist/src/seed-catalog-drafts.js --publish-grouped
 else
-  npx --yes node@24 dist/src/seed-catalog-drafts.js --publish-preview
+  npx --yes node@24 dist/src/seed-catalog-drafts.js --publish-grouped
 fi
 
 install -m 644 "$build/storefront/index.html" "$app/storefront/index.html.update"

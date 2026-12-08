@@ -18,40 +18,16 @@ install -d -m 700 "$HOME/comfort-skin-data"
 
 ## Update an existing installation
 
-For the currently installed Comfort Skin app, open **comfortskinbd.com → Developer → Terminal**. Run the commands below in the same terminal session. They unpack the release separately and check the expected app and release files before copying the update. The app's database, uploads, startup settings, and environment variables stay in their existing locations.
+Open **comfortskinbd.com → Developer → Terminal**. Run the updater using the full commit SHA of the release to install.
 
 ```sh
-cs_app="$HOME/websites/comfortskinbd.com/comfort-skin-live"
-cs_stage=$(mktemp -d) &&
-curl -fsSL 'https://codeload.github.com/Hossain-sakib/comfort-skin-server/tar.gz/refs/heads/codex/hostnin-deploy' -o "$cs_stage/release.tar.gz" &&
-mkdir "$cs_stage/release" &&
-tar -xzf "$cs_stage/release.tar.gz" -C "$cs_stage/release" --strip-components=1 &&
-test -f "$cs_app/passenger.cjs" &&
-test -f "$cs_stage/release/dist/src/server.js" &&
-test -f "$cs_stage/release/storefront/index.html" &&
-cmp "$cs_stage/release/package-lock.json" "$cs_app/package-lock.json" &&
-cp -a "$cs_stage/release/dist/." "$cs_app/dist/" &&
-cp -a "$cs_stage/release/migrations/." "$cs_app/migrations/" &&
-cp -a "$cs_stage/release/storefront/assets/." "$cs_app/storefront/assets/" &&
-cp -a "$cs_stage/release/storefront/brand/." "$cs_app/storefront/brand/" &&
-cp "$cs_stage/release/storefront/index.html" "$cs_app/storefront/index.html"
+cs_release=REPLACE_WITH_RELEASE_COMMIT
+cs_update=$(mktemp) &&
+curl -fsSL "https://raw.githubusercontent.com/Hossain-sakib/comfort-skin-server/$cs_release/update-existing.sh" -o "$cs_update" &&
+bash "$cs_update" "$cs_release"
 ```
 
-This update uses the installed runtime dependencies. If `cmp` reports a difference, check the installed version before copying files. After the copy succeeds, restart the **comfortskinbd.com** Node.js app and follow the verification steps below.
-
-The restart loads the updated API. An updated homepage and active brand collections can appear before the running API starts returning the published catalog previews. After restarting, check `/api/products` and `/sitemap.xml` on the domain.
-
-## Publish the catalog previews
-
-Choose **Catalog → Products → Publish catalog previews** in the staff dashboard, or run this command in the **comfortskinbd.com** Terminal after copying the update. It uses the live Comfort Skin database and imports the 26 identified styles and their brand collections.
-
-```sh
-cd "$HOME/websites/comfortskinbd.com/comfort-skin-live" &&
-NODE_ENV=production DATABASE_PATH="$HOME/comfort-skin-data/comfort-skin.sqlite" \
-npx --yes node@24 dist/src/seed-catalog-drafts.js --publish-preview
-```
-
-The preview shows each style and its pack prices. Add the original product photos in **Products** and enter actual sizes in **Variants** before activating the SKUs. Repeating the command preserves edited listings and inventory and respects previews a staff member has unpublished.
+When the command succeeds, restart the Comfort Skin Node.js app. The updater verifies the installed dependency lock, copies the compiled assets and galleries, and groups the catalogue in the existing Comfort Skin database. Repeating it preserves changes staff make to the grouped listings and stock.
 
 ## App settings
 
@@ -91,6 +67,6 @@ Checkout requires one verified contact. Configure both senders if shoppers shoul
 Start or restart the Comfort Skin app. Check `/`, `/admin`, and `/api/health` over HTTPS. The app applies SQL migrations on startup and starts with an empty catalog on a fresh database.
 
 1. Use the [administrator setup instructions](https://github.com/Hossain-sakib/comfort-skin-server/tree/codex/comfort-skin-launch#same-origin-hosting-with-passenger) to create the first staff account if needed.
-2. In `/admin`, review the 26 Jockey, Tommy Hilfiger, and Calvin Klein listings. Each starts with a ৳100 single and a ৳300 box of three. Its opening inventory allocates the 10,000 pieces to 5,002 singles and 1,666 boxes. Use **Import photographed styles** if you want to create private drafts. Add the original photos and confirmed sizes and adjust allocations in **Inventory** before activating the applicable variants.
+2. In **Catalog → Products**, review the three grouped trunk listings and their product and box photos. Existing opening stock was distributed as evenly as possible across S, M, L, XL, and XXL. The prices are ৳100 per pair and ৳300 per box of three. To match physical stock counts, update stock by colour, size, and pack in **Inventory**.
 3. In **Marketing → Campaign banners**, upload approved desktop and mobile images. Publish the home campaign with its headline, destination, and image descriptions.
 4. Check `/api/checkout/settings` for the configured verification methods. Test delivery with each sender shoppers can select, then confirm the order, stock reservation, and account history. Cash on delivery and manual payment are available. bKash, Nagad, and Rocket require the approved merchant integration.
