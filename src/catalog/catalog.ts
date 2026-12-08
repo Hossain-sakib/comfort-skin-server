@@ -22,10 +22,10 @@ function productView(db: DatabaseSync, product: ProductRow) {
     WHERE v.product_id = ? AND v.active = 1 GROUP BY v.id ORDER BY v.id`, product.id);
   const collections = all<Group>(db, `SELECT c.id, c.slug, c.name, c.description FROM collections c
       JOIN product_collections pc ON pc.collection_id = c.id WHERE c.active = 1 AND pc.product_id = ? ORDER BY c.name`, product.id);
-  const images = (JSON.parse(product.images) as (string | { src?: string; url?: string; alt?: string; kind?: 'product' | 'packaging'; color?: string })[]).map((entry) => {
+  const images = (JSON.parse(product.images) as (string | { src?: string; url?: string; alt?: string; kind?: 'product' | 'packaging'; color?: string; colors?: string[] })[]).map((entry) => {
     const src = typeof entry === 'string' ? entry : entry.src ?? entry.url ?? '';
     return { src, url: src, alt: typeof entry === 'string' ? product.name : entry.alt || product.name,
-      ...(typeof entry === 'string' ? {} : { kind: entry.kind, color: entry.color }) };
+      ...(typeof entry === 'string' ? {} : { kind: entry.kind, color: entry.color, colors: entry.colors }) };
   }).filter((entry) => entry.src);
   const preview = Boolean(product.preview && variants.length === 0);
   const packOptions = preview ? all<{ pack: number; price: number }>(db, `SELECT pack_size AS pack, MIN(price) AS price FROM variants

@@ -63,7 +63,7 @@ const openingPacks = [
 ];
 export const unassignedCatalogSize = 'Size to confirm';
 const launchSizes = ['S', 'M', 'L', 'XL', 'XXL'];
-type Image = { src?: string; url?: string; alt?: string; kind?: 'product' | 'packaging'; color?: string };
+type Image = { src?: string; url?: string; alt?: string; kind?: 'product' | 'packaging'; color?: string; colors?: string[] };
 type LaunchGallery = Record<string, Image[]>;
 
 function importedId(db: DatabaseSync, entity: string, sourceSlug: string) {
