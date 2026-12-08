@@ -11,7 +11,7 @@ function productView(db, product) {
     const images = JSON.parse(product.images).map((entry) => {
         const src = typeof entry === 'string' ? entry : entry.src ?? entry.url ?? '';
         return { src, url: src, alt: typeof entry === 'string' ? product.name : entry.alt || product.name,
-            ...(typeof entry === 'string' ? {} : { kind: entry.kind, color: entry.color }) };
+            ...(typeof entry === 'string' ? {} : { kind: entry.kind, color: entry.color, colors: entry.colors }) };
     }).filter((entry) => entry.src);
     const preview = Boolean(product.preview && variants.length === 0);
     const packOptions = preview ? all(db, `SELECT pack_size AS pack, MIN(price) AS price FROM variants

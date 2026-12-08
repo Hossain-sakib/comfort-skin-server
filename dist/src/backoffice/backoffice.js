@@ -17,7 +17,7 @@ const productInput = categoryInput.extend({
     fabric: optionalText,
     care: optionalText,
     sizeGuide: z.string().max(4_000).default(''),
-    images: z.array(z.object({ src: imageSource, alt: shortText, kind: z.enum(['product', 'packaging']).optional(), color: z.string().trim().max(160).optional() })).max(200).default([]),
+    images: z.array(z.object({ src: imageSource, alt: shortText, kind: z.enum(['product', 'packaging']).optional(), color: z.string().trim().max(160).optional(), colors: z.array(shortText).optional() })).max(200).default([]),
     featured: z.boolean().default(false),
     demo: z.boolean().default(false),
     collectionIds: z.array(id).max(30).default([]),

@@ -7,9 +7,29 @@
       "color": "Navy with Silver-Gray Waistband"
     },
     {
+      "src": "/catalog/jockey-classic-colours.webp",
+      "alt": "Jockey classic colour range",
+      "kind": "product",
+      "colors": [
+        "Navy with Tonal Waistband",
+        "Light Heather Gray with Outline Waistband",
+        "Charcoal Heather with Green Outline Waistband",
+        "Light Heather Gray with Blue-Stripe Waistband",
+        "Black with Bright Blue Lettering"
+      ]
+    },
+    {
       "src": "/catalog/jockey-contrast-colours.webp",
       "alt": "Jockey trunk colour range in burgundy, beige, red, black, olive and navy",
-      "kind": "product"
+      "kind": "product",
+      "colors": [
+        "Burgundy with Plum Waistband",
+        "Light Beige with Silver-Gray Waistband",
+        "Bright Red with Silver-Gray Waistband",
+        "Near-Black with Gray Waistband Lettering",
+        "Olive Green with Mauve Waistband",
+        "Navy with Silver-Gray Waistband"
+      ]
     },
     {
       "src": "/catalog/jockey-retail-box.webp",
@@ -27,7 +47,15 @@
     {
       "src": "/catalog/tommy-contrast-colours.webp",
       "alt": "Tommy Hilfiger trunks with contrasting blue, red, black and green waistbands",
-      "kind": "product"
+      "kind": "product",
+      "colors": [
+        "Dark Navy with Royal Blue Waistband",
+        "Charcoal Heather with Red Waistband",
+        "Sand Beige with Navy Waistband",
+        "Dark Navy with Bright Red Waistband",
+        "Heather Gray with Black Waistband",
+        "Near-Black with Forest Green Waistband"
+      ]
     },
     {
       "src": "/catalog/tommy-retail-box.webp",
@@ -43,9 +71,27 @@
       "color": "Black with Black Waistband"
     },
     {
+      "src": "/catalog/calvin-solid-colours.webp",
+      "alt": "Calvin Klein solid colour range",
+      "kind": "product",
+      "colors": [
+        "Black with Black Waistband",
+        "Taupe with Black Waistband",
+        "Light Heather Gray with Dusty Pink Waistband",
+        "Tan with Tonal Waistband",
+        "Dark Chocolate with Silver-White Waistband",
+        "Charcoal Gray with Peach Waistband"
+      ]
+    },
+    {
       "src": "/catalog/calvin-prints.webp",
       "alt": "Calvin Klein trunks in lilac print, olive camo and black-and-white check",
-      "kind": "product"
+      "kind": "product",
+      "colors": [
+        "Lilac Spot Print with Cream Waistband",
+        "Olive Camouflage with Silver-Gray Waistband",
+        "Black-and-White Check with Silver-Gray Waistband"
+      ]
     },
     {
       "src": "/catalog/calvin-solid-retail-box.webp",
