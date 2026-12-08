@@ -2,8 +2,9 @@
   "jockey-trunks": [
     {
       "src": "/catalog/jockey-navy-silver.webp",
-      "alt": "Original Jockey flat lay in navy, gray and black",
-      "kind": "product"
+      "alt": "Navy Jockey trunks with a silver-gray waistband, studio front view",
+      "kind": "product",
+      "color": "Navy with Silver-Gray Waistband"
     },
     {
       "src": "/catalog/jockey-contrast-colours.webp",
@@ -19,8 +20,9 @@
   "tommy-hilfiger-trunks": [
     {
       "src": "/catalog/tommy-heather-gray.webp",
-      "alt": "Original Tommy Hilfiger trunk assortment with heather gray in front",
-      "kind": "product"
+      "alt": "Heather gray Tommy Hilfiger trunks, studio front view",
+      "kind": "product",
+      "color": "Heather Gray with Black Waistband"
     },
     {
       "src": "/catalog/tommy-contrast-colours.webp",
@@ -36,8 +38,9 @@
   "calvin-klein-trunks": [
     {
       "src": "/catalog/calvin-black.webp",
-      "alt": "Original Calvin Klein trunk assortment in solid colours",
-      "kind": "product"
+      "alt": "Black Calvin Klein trunks, studio front view",
+      "kind": "product",
+      "color": "Black with Black Waistband"
     },
     {
       "src": "/catalog/calvin-prints.webp",
