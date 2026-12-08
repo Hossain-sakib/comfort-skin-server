@@ -54,7 +54,7 @@ Point the local API at the same database and use an administrator, inventory, or
 
 | Variable | Purpose |
 |---|---|
-| `HOST`, `PORT` | API listener. Defaults to 127.0.0.1 and 4000. |
+| `HOST`, `PORT` | TCP listener defaults to 127.0.0.1 and 4000. `PORT` also accepts a hosting-managed absolute Unix socket path. |
 | `DATABASE_PATH` | SQLite file in persistent storage outside the public site directory. |
 | `STOREFRONT_DIR` | Optional path to the compiled React storefront. The Passenger entry defaults to `./storefront`. |
 | `UPLOAD_DIR` | Persistent storage for uploaded media. Defaults to a directory beside workspace data. |
@@ -72,6 +72,8 @@ Use `npm run build` then `npm start` for the compiled API. Startup applies unapp
 ## Same-origin hosting with Passenger
 
 Build this repository and the client repository with Node.js 24. In the dedicated Comfort Skin application root, place `passenger.cjs`, `package.json`, `package-lock.json`, `migrations/`, and the compiled server `dist/`. Copy the contents of the client `dist/` into `storefront/`. In the hosting panel, use Node.js 24, production mode, the Comfort Skin domain root as the URL, and `passenger.cjs` as the startup file. Install runtime dependencies with `npm ci --omit=dev`.
+
+Let Hostnin supply `PORT`. The same startup file can listen on the hosting socket and on the numeric TCP port used for local testing.
 
 Set `DATABASE_PATH`, `UPLOAD_DIR`, and `ALLOWED_ORIGINS` in the app environment. Keep the database and uploads in a persistent location outside the public document root and the release directory. Use HTTPS with secure cookies. A fresh installation starts with an empty public catalog. To create the first staff account, run `node dist/src/admin-create.js` once with the administrator environment variables and the same `DATABASE_PATH`. Supply the password privately for that command and clear it after use.
 
