@@ -39,6 +39,8 @@ cp "$cs_stage/release/storefront/index.html" "$cs_app/storefront/index.html"
 
 This update uses the installed runtime dependencies. If `cmp` reports a difference, check the installed version before copying files. After the copy succeeds, restart the **comfortskinbd.com** Node.js app and follow the verification steps below.
 
+The restart loads the updated API. An updated homepage and active brand collections can appear before the running API starts returning the published catalog previews. After restarting, check `/api/products` and `/sitemap.xml` on the domain.
+
 ## Publish the catalog previews
 
 Choose **Catalog → Products → Publish catalog previews** in the staff dashboard, or run this command in the **comfortskinbd.com** Terminal after copying the update. It uses the live Comfort Skin database and imports the 26 identified styles and their brand collections.

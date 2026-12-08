@@ -27,21 +27,27 @@ function productView(db, product) {
         })),
     };
 }
-export function createCatalogRouter(db, includeDemoProducts) {
-    const router = Router();
-    const products = `SELECT p.*, c.name AS category_name, c.slug AS category_slug,
+export function publicProductQuery(includeDemoProducts) {
+    return `SELECT p.*, c.name AS category_name, c.slug AS category_slug,
       EXISTS (SELECT 1 FROM audit_log a WHERE a.entity = 'product' AND a.entity_id = CAST(p.id AS TEXT)
         AND a.action = '${catalogPreviewAction}') AS preview
     FROM products p JOIN categories c ON c.id = p.category_id WHERE p.active = 1 AND c.active = 1` +
         (includeDemoProducts ? '' : ' AND p.demo = 0 AND (preview = 1 OR EXISTS (SELECT 1 FROM variants v WHERE v.product_id = p.id AND v.active = 1))');
+}
+export function findPublicProduct(db, slug, includeDemoProducts) {
+    const row = one(db, publicProductQuery(includeDemoProducts) + ' AND p.slug = ?', slug);
+    return row ? productView(db, row) : undefined;
+}
+export function createCatalogRouter(db, includeDemoProducts) {
+    const router = Router();
     router.get('/products', (_req, res) => {
-        res.json(all(db, products + ' ORDER BY p.featured DESC, p.id').map((row) => productView(db, row)));
+        res.json(all(db, publicProductQuery(includeDemoProducts) + ' ORDER BY p.featured DESC, p.id').map((row) => productView(db, row)));
     });
     router.get('/products/:slug', (req, res) => {
-        const row = one(db, products + ' AND p.slug = ?', req.params.slug);
-        if (!row)
+        const product = findPublicProduct(db, req.params.slug, includeDemoProducts);
+        if (!product)
             throw new HttpError(404, 'Product was not found.');
-        res.json(productView(db, row));
+        res.json(product);
     });
     router.get('/categories', (_req, res) => res.json(all(db, 'SELECT id, slug, name, description FROM categories WHERE active = 1 ORDER BY name')));
     router.get('/collections', (_req, res) => res.json(all(db, 'SELECT id, slug, name, description FROM collections WHERE active = 1 ORDER BY name')));

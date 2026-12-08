@@ -1,8 +1,8 @@
-import { extname } from 'node:path';
 import express from 'express';
 import { ZodError } from 'zod';
 import { createAuthRouter, sessionMiddleware } from "./auth/auth.js";
 import { createCatalogRouter } from "./catalog/catalog.js";
+import { createStorefrontRouter } from "./catalog/storefront.js";
 import { createCommerceRouter } from "./commerce/orders.js";
 import { createContactAuth } from "./auth/contact-auth.js";
 import { HttpError } from "./db.js";
@@ -77,12 +77,7 @@ export function createApp(db, config, extensions = [], delivery = { mailer: crea
     app.use('/api', notFound);
     const storefrontDir = config.storefrontDir;
     if (storefrontDir) {
-        app.use(express.static(storefrontDir));
-        app.get('/{*path}', (req, res, next) => {
-            if (extname(req.path) || !req.accepts('html'))
-                return next();
-            res.sendFile('index.html', { root: storefrontDir });
-        });
+        app.use(createStorefrontRouter(db, storefrontDir, config.environment === 'production'));
     }
     app.use(notFound);
     app.use(handleError);
