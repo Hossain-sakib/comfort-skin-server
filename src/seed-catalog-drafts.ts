@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { changeStock } from './commerce/stock.ts';
 import { getConfig } from './config.ts';
@@ -62,6 +62,9 @@ const openingPacks = [
   { packSize: 3, suffix: 'BOX3', quantity: threePiecePacks },
 ];
 export const unassignedCatalogSize = 'Size to confirm';
+const launchSizes = ['S', 'M', 'L', 'XL', 'XXL'];
+type Image = { src?: string; url?: string; alt?: string; kind?: 'product' | 'packaging'; color?: string };
+type LaunchGallery = Record<string, Image[]>;
 
 function importedId(db: DatabaseSync, entity: string, sourceSlug: string) {
   return one<{ id: number }>(db, `SELECT CAST(entity_id AS INTEGER) AS id FROM audit_log
@@ -127,6 +130,116 @@ export function seedCatalogDrafts(db: DatabaseSync, actorId?: number) {
   });
 }
 
+function allocateOpeningSizes(db: DatabaseSync, productId: number, actorId?: number) {
+  const inventory = all<{ id: number; sku: string; color: string; pack_size: number; price: number; source_product_id: number }>(db, `SELECT v.*, s.source_product_id FROM variants v
+    JOIN variant_catalog_sources s ON s.variant_id = v.id
+    WHERE v.product_id = ? AND v.active = 0 AND v.size = ?
+      AND NOT EXISTS (SELECT 1 FROM variants existing WHERE existing.product_id = v.product_id AND existing.color = v.color AND existing.pack_size = v.pack_size AND existing.size <> ?)
+      AND NOT EXISTS (SELECT 1 FROM stock WHERE variant_id = v.id AND reserved > 0)`, productId, unassignedCatalogSize, unassignedCatalogSize);
+  for (const variant of inventory) {
+    const balances = all<{ location_id: number; on_hand: number }>(db, 'SELECT location_id, on_hand FROM stock WHERE variant_id = ?', variant.id);
+    const sizes = launchSizes.map((size, index) => {
+      if (index === 0) {
+        run(db, 'UPDATE variants SET size = ?, active = 1 WHERE id = ?', size, variant.id);
+        return variant.id;
+      }
+      const id = Number(run(db, `INSERT INTO variants (product_id, sku, color, size, pack_size, price, active)
+        VALUES (?, ?, ?, ?, ?, ?, 1)`, productId, `${variant.sku}-${size}`, variant.color, size, variant.pack_size, variant.price).lastInsertRowid);
+      run(db, 'INSERT INTO variant_catalog_sources (variant_id, source_product_id) VALUES (?, ?)', id, variant.source_product_id);
+      return id;
+    });
+    for (const balance of balances) {
+      const base = Math.floor(balance.on_hand / sizes.length);
+      const extra = balance.on_hand % sizes.length;
+      const reason = 'catalog_size_allocation';
+      const retained = base + Number(extra > 0);
+      if (balance.on_hand > retained) changeStock(db, { variantId: variant.id, locationId: balance.location_id, onHandDelta: retained - balance.on_hand, reservedDelta: 0, actorId, reason });
+      sizes.slice(1).forEach((id, index) => {
+        const onHandDelta = base + Number(index + 1 < extra);
+        if (onHandDelta) changeStock(db, { variantId: id, locationId: balance.location_id, onHandDelta, reservedDelta: 0, actorId, reason });
+      });
+    }
+    audit(db, { actorId, action: 'allocate_catalog_sizes', entity: 'variant', entityId: variant.id, details: { sizes: launchSizes } });
+  }
+  return inventory.length;
+}
+
+export function groupCatalogTrunks(db: DatabaseSync, releaseGallery: LaunchGallery = {}) {
+  return transaction(db, () => {
+    seedCatalogDrafts(db);
+    const categoryId = draftGroupId(db, 'categories', 'mens-trunks', 'Men’s Trunks');
+    let created = 0;
+    let grouped = 0;
+    let published = 0;
+    let allocated = 0;
+
+    for (const brand of brands) {
+      const family = `${brand.slug}-trunks`;
+      const collectionId = draftGroupId(db, 'collections', `brand-${brand.slug}`, brand.name);
+      const members = brand.appearances.flatMap(([slug, color]) => {
+        const id = importedId(db, 'product', `${family}-${slug}`);
+        const row = id ? one<{ id: number; images: string; fabric: string; care: string; size_guide: string; featured: number }>(db, `SELECT p.id, p.images, p.fabric, p.care, p.size_guide, p.featured
+          FROM products p WHERE p.id = ? AND p.demo = 0
+          AND NOT EXISTS (SELECT 1 FROM catalog_group_members m WHERE m.source_product_id = p.id)`, id) : undefined;
+        return row ? [{ ...row, color }] : [];
+      });
+
+      let parent = importedId(db, 'product', family);
+      if (!parent) {
+        const first = members[0];
+        if (!first) continue;
+        const shared = (key: 'fabric' | 'care' | 'size_guide') => members.every((member) => member[key] === first[key]) ? first[key] : '';
+        const insert = run(db, `INSERT INTO products (category_id, slug, name, description, product_type, active, featured, fabric, care, size_guide)
+          VALUES (?, ?, ?, ?, 'trunk', 0, ?, ?, ?, ?)`, categoryId, family, `${brand.name} Men’s Trunks`,
+        `${brand.name} export-quality men’s trunks in single pairs and boxes of three. Choose a colour and size to see available packs.`,
+        Number(members.some((member) => member.featured)), shared('fabric'), shared('care'), shared('size_guide'));
+        parent = Number(insert.lastInsertRowid);
+        run(db, 'INSERT INTO product_collections (product_id, collection_id) VALUES (?, ?)', parent, collectionId);
+        audit(db, { action: importAction, entity: 'product', entityId: parent, details: { sourceSlug: family } });
+        created += 1;
+      }
+
+      const parentImages = one<{ images: string }>(db, 'SELECT images FROM products WHERE id = ?', parent);
+      if (!parentImages) continue;
+      const gallery: Image[] = JSON.parse(parentImages.images);
+      for (const member of members) {
+        const images: (Image | string)[] = JSON.parse(member.images);
+        for (const image of images) {
+          const source = typeof image === 'string' ? { src: image } : image;
+          const src = source.src ?? source.url;
+          const color = source.color || (source.kind === 'packaging' ? undefined : member.color);
+          if (!src || gallery.some((existing) => (existing.src ?? existing.url) === src && existing.color === color)) continue;
+          gallery.push({ src, alt: source.alt || `${brand.name} ${source.kind === 'packaging' ? 'box' : member.color}`, kind: source.kind ?? 'product', color });
+        }
+
+        run(db, `INSERT INTO catalog_group_members (source_product_id, target_product_id, appearance) VALUES (?, ?, ?)`, member.id, parent, member.color);
+        run(db, `INSERT INTO variant_catalog_sources (variant_id, source_product_id) SELECT id, product_id FROM variants WHERE product_id = ?`, member.id);
+        run(db, 'UPDATE variants SET product_id = ? WHERE product_id = ?', parent, member.id);
+        run(db, 'UPDATE products SET active = 0 WHERE id = ?', member.id);
+        audit(db, { action: 'group_catalog_listing', entity: 'product', entityId: member.id, details: { targetProductId: parent } });
+        grouped += 1;
+      }
+      const photos = releaseGallery[family];
+      if (photos?.length && !one(db, `SELECT 1 FROM audit_log WHERE entity = 'product' AND entity_id = ? AND action = 'catalog_launch_gallery'`, String(parent))) {
+        const existing = new Set(gallery.map((entry) => entry.src ?? entry.url));
+        gallery.unshift(...photos.filter((photo) => !existing.has(photo.src ?? photo.url)));
+        audit(db, { action: 'catalog_launch_gallery', entity: 'product', entityId: parent, details: { photos: gallery.length } });
+      }
+      if (members.length || photos?.length) run(db, 'UPDATE products SET images = ? WHERE id = ?', JSON.stringify(gallery), parent);
+
+      if (!one(db, `SELECT 1 FROM audit_log WHERE entity = 'product' AND entity_id = ? AND action = 'publish_grouped_catalog'`, String(parent))) {
+        allocated += allocateOpeningSizes(db, parent);
+        run(db, 'UPDATE categories SET active = 1 WHERE id = ?', categoryId);
+        run(db, 'UPDATE collections SET active = 1 WHERE id = ?', collectionId);
+        run(db, 'UPDATE products SET active = 1 WHERE id = ?', parent);
+        audit(db, { action: 'publish_grouped_catalog', entity: 'product', entityId: parent });
+        published += 1;
+      }
+    }
+    return { created, grouped, published, allocated };
+  });
+}
+
 export function publishCatalogPreview(db: DatabaseSync, actorId?: number) {
   return transaction(db, () => {
     const created = seedCatalogDrafts(db, actorId);
@@ -134,6 +247,7 @@ export function publishCatalogPreview(db: DatabaseSync, actorId?: number) {
       WHERE p.demo = 0
         AND EXISTS (SELECT 1 FROM audit_log a WHERE a.entity = 'product' AND a.entity_id = CAST(p.id AS TEXT) AND a.action = ?)
         AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.entity = 'product' AND a.entity_id = CAST(p.id AS TEXT) AND a.action = ?)
+        AND NOT EXISTS (SELECT 1 FROM catalog_group_members m WHERE m.source_product_id = p.id OR m.target_product_id = p.id)
         AND NOT EXISTS (SELECT 1 FROM variants v WHERE v.product_id = p.id AND v.active = 1)`, importAction, catalogPreviewAction);
     for (const listing of listings) {
       run(db, 'UPDATE categories SET active = 1 WHERE id = ? AND active = 0', listing.category_id);
@@ -150,16 +264,21 @@ export function publishCatalogPreview(db: DatabaseSync, actorId?: number) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = getConfig();
   const publish = process.argv.includes('--publish-preview');
+  const publishGrouped = process.argv.includes('--publish-grouped');
   if (config.environment === 'production') {
-    if (!publish) throw new Error('Use the Products dashboard to import private drafts in production.');
+    if (!publish && !publishGrouped) throw new Error('Use the Products dashboard to import private drafts in production.');
     if (!process.env.DATABASE_PATH || !statSync(config.databasePath, { throwIfNoEntry: false })?.isFile()) {
-      throw new Error('Set DATABASE_PATH to the existing Comfort Skin database before publishing the catalog preview.');
+      throw new Error('Set DATABASE_PATH to the existing Comfort Skin database before publishing the catalog.');
     }
   }
   const db = openDatabase(config.databasePath);
   try {
     migrate(db);
-    if (publish) {
+    if (publishGrouped) {
+      const gallery = existsSync('catalog-media.json') ? JSON.parse(readFileSync('catalog-media.json', 'utf8')) as LaunchGallery : {};
+      const result = groupCatalogTrunks(db, gallery);
+      console.log(`Grouped ${result.grouped} colourways, published ${result.published} trunk designs, and allocated ${result.allocated} colour and pack combinations across S–XXL.`);
+    } else if (publish) {
       const { created, published } = publishCatalogPreview(db);
       console.log(`Imported ${created} trunk listings. Published ${published} new catalog previews.`);
     } else {

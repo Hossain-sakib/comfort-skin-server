@@ -10,10 +10,11 @@ import { test } from 'node:test';
 import { createApp } from '../src/app.ts';
 import { hashPassword } from '../src/auth/auth.ts';
 import { createBackofficeRouter } from '../src/backoffice/backoffice.ts';
-import { createPromotionRouter } from '../src/backoffice/promotions.ts';
+import { createPromotionRouter, resolveDiscount } from '../src/backoffice/promotions.ts';
+import { findGroupedSlug, findPublicProduct } from '../src/catalog/catalog.ts';
 import { getConfig } from '../src/config.ts';
 import { migrate, openDatabase } from '../src/db.ts';
-import { publishCatalogPreview, seedCatalogDrafts, unassignedCatalogSize } from '../src/seed-catalog-drafts.ts';
+import { groupCatalogTrunks, publishCatalogPreview, seedCatalogDrafts, unassignedCatalogSize } from '../src/seed-catalog-drafts.ts';
 
 test('photographed catalog drafts stay private and preserve staff edits on repeat import', () => {
   const db = openDatabase(':memory:');
@@ -157,5 +158,49 @@ test('staff can prepare production catalog drafts and photos with separate promo
     if (server) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     db.close();
     await rm(uploadDir, { force: true, recursive: true });
+  }
+});
+
+test('groups colour previews into three products while preserving stock, galleries, and scoped coupons', () => {
+  const db = openDatabase(':memory:');
+  try {
+    migrate(db);
+    assert.deepEqual(publishCatalogPreview(db), { created: 26, published: 26 });
+    const source = db.prepare("SELECT id FROM products WHERE slug = 'jockey-trunks-navy-tonal'").get();
+    const variant = db.prepare('SELECT id FROM variants WHERE product_id = ? AND pack_size = 1').get(source.id);
+    const photo = { src: '/catalog/navy.webp', alt: 'Navy trunk', kind: 'product' };
+    const box = { src: '/catalog/navy-box.webp', alt: 'Retail box', kind: 'packaging' };
+    const media = { 'jockey-trunks': [photo, box] };
+    assert.deepEqual(groupCatalogTrunks(db, media), { created: 3, grouped: 26, published: 3, allocated: 52 });
+    assert.deepEqual(groupCatalogTrunks(db, media), { created: 0, grouped: 0, published: 0, allocated: 0 });
+    assert.equal(db.prepare('SELECT COUNT(*) AS total FROM products WHERE active = 1').get().total, 3);
+    assert.equal(db.prepare('SELECT COUNT(*) AS total FROM variants WHERE active = 1').get().total, 260);
+    const physicalStock = db.prepare(`SELECT c.source_product_id, SUM(v.pack_size * s.on_hand) AS pieces
+      FROM variant_catalog_sources c JOIN variants v ON v.id = c.variant_id JOIN stock s ON s.variant_id = v.id
+      GROUP BY c.source_product_id`).all();
+    assert.equal(physicalStock.length, 26);
+    assert.ok(physicalStock.every(row => row.pieces === 10_000));
+    assert.deepEqual({ ...findGroupedSlug(db, 'jockey-trunks-navy-tonal') }, { slug: 'jockey-trunks', appearance: 'Navy with Tonal Waistband' });
+
+    const jockey = findPublicProduct(db, 'jockey-trunks', false);
+    assert.equal(jockey.variants.length, 110);
+    assert.deepEqual(jockey.images.map(({ url, kind }) => [url, kind]), [[photo.src, 'product'], [box.src, 'packaging']]);
+    const navy = jockey.variants.filter(entry => entry.color === 'Navy with Tonal Waistband');
+    assert.deepEqual(new Set(navy.map(entry => entry.size)), new Set(['S', 'M', 'L', 'XL', 'XXL']));
+    assert.equal(navy.find(entry => entry.id === variant.id).size, 'S');
+
+    const discount = Number(db.prepare("INSERT INTO discounts (code, kind, value) VALUES ('NAVY', 'percent', 10)").run().lastInsertRowid);
+    db.prepare('INSERT INTO discount_products (discount_id, product_id) VALUES (?, ?)').run(discount, source.id);
+    const scoped = navy.find(entry => entry.size === 'XL' && entry.pack === 1);
+    const unrelated = jockey.variants.find(entry => entry.color !== scoped.color && entry.pack === 1);
+    assert.deepEqual(resolveDiscount(db, 'NAVY', [scoped, unrelated].map(entry => ({
+      productId: jockey.id, variantId: entry.id, quantity: 1, unitPrice: entry.price,
+    }))), { id: discount, amount: 1_000 });
+
+    db.prepare('UPDATE products SET images = ? WHERE id = ?').run('[]', jockey.id);
+    groupCatalogTrunks(db, media);
+    assert.deepEqual(findPublicProduct(db, 'jockey-trunks', false).images, []);
+  } finally {
+    db.close();
   }
 });

@@ -3,7 +3,7 @@ import { extname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import express, { Router } from 'express';
 import { all, one } from '../db.ts';
-import { findPublicProduct, publicProductQuery } from './catalog.ts';
+import { findGroupedSlug, findPublicProduct, publicProductQuery } from './catalog.ts';
 
 const origin = 'https://comfortskinbd.com';
 const logo = `${origin}/brand/comfort-skin-logo.webp`;
@@ -74,6 +74,9 @@ export function createStorefrontRouter(db: DatabaseSync, directory: string, prod
     if (extname(req.path) || !req.accepts('html')) return next();
     if (!template.includes('<!-- page-metadata -->')) return res.type('html').send(template);
     const path = req.path.replace(/\/$/, '') || '/';
+    const oldProduct = path.match(/^\/products\/([\w-]+)$/)?.[1];
+    const grouped = oldProduct ? findGroupedSlug(db, oldProduct) : undefined;
+    if (grouped) return res.redirect(301, `/products/${encodeURIComponent(grouped.slug)}?color=${encodeURIComponent(grouped.appearance)}`);
     const metadata = getMetadata(db, path, production);
     const title = encode(metadata.title);
     const description = encode(metadata.description.replace(/\s+/g, ' ').trim().slice(0, 160));
