@@ -1,8 +1,17 @@
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
+const listenTarget = z.preprocess((value) => {
+    if (typeof value !== 'string')
+        return value;
+    if (/^\d+$/.test(value.trim()))
+        return Number(value);
+    return value.startsWith('unix:') ? value.slice(5) : value;
+}, z.union([z.number(), z.string()]).refine((value) => typeof value === 'number'
+    ? Number.isInteger(value) && value >= 0 && value <= 65535
+    : isAbsolute(value) && !value.includes('\0'), 'PORT must be a TCP port or an absolute Unix socket path.'));
 const environment = z.object({
     HOST: z.string().default('127.0.0.1'),
-    PORT: z.coerce.number().int().min(0).max(65535).default(4000),
+    PORT: listenTarget.default(4000),
     DATABASE_PATH: z.string().default('./data/comfort-skin.sqlite'),
     STOREFRONT_DIR: z.string().min(1).optional(),
     ALLOWED_ORIGINS: z.string().default('http://localhost:5173,http://127.0.0.1:5173'),

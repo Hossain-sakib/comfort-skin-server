@@ -4,14 +4,19 @@ This branch packages the compiled storefront, API, migrations, and startup file 
 
 ## Prepare the Comfort Skin app
 
-Open **comfortskinbd.com → Developer → Terminal** in Hostnin. Clone into a dedicated folder in the account home.
+Open **comfortskinbd.com → Developer → Terminal** in Hostnin. Extract the deployment archive into a dedicated folder inside the site's directory.
 
 ```sh
-git clone --depth 1 --branch codex/hostnin-deploy https://github.com/Hossain-sakib/comfort-skin-server.git "$HOME/comfort-skin-live"
+cs_app="$HOME/websites/comfortskinbd.com/comfort-skin-live"
+cs_archive=$(mktemp) &&
+curl -fsSL 'https://codeload.github.com/Hossain-sakib/comfort-skin-server/tar.gz/refs/heads/codex/hostnin-deploy' -o "$cs_archive" &&
+tar -tzf "$cs_archive" >/dev/null &&
+mkdir "$cs_app" &&
+tar -xzf "$cs_archive" -C "$cs_app" --strip-components=1 &&
 install -d -m 700 "$HOME/comfort-skin-data"
 ```
 
-If this branch is already cloned, stop the Comfort Skin app before updating the checkout. Back up its database with the SQLite backup mechanism and back up its uploaded files. Update the release with `git -C "$HOME/comfort-skin-live" pull --ff-only`.
+For an existing installation, extract a new release separately. Stop the app and back up the SQLite database and uploads before swapping the release directory. Keep `DATABASE_PATH` and `UPLOAD_DIR` pointing at the persistent data.
 
 In the **Node.js** page for Comfort Skin, create an app with these settings.
 
@@ -19,12 +24,12 @@ In the **Node.js** page for Comfort Skin, create an app with these settings.
 |---|---|
 | Node.js | 24 |
 | Application mode | Production |
-| Application root | `comfort-skin-live` under the hosting account home |
+| Application root | `comfort-skin-live` under the `comfortskinbd.com` site directory |
 | Application URL | `https://comfortskinbd.com/` |
 | Startup file | `passenger.cjs` |
 | Start command, if requested by the panel | `npm start` |
 
-Use **Run NPM Install** in the panel or `npm ci --omit=dev` inside the app's active Node.js 24 environment. Enable a valid HTTPS certificate for the domain.
+Use **Run NPM Install** in the panel or `npm ci --omit=dev` inside the app's active Node.js 24 environment. Enable a valid HTTPS certificate for the domain. Leave `PORT` managed by Hostnin so the app uses its assigned Unix socket.
 
 ## Environment variables
 
