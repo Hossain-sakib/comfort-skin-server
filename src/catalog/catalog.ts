@@ -64,8 +64,12 @@ export function findGroupedSlug(db: DatabaseSync, slug: string) {
 
 export function createCatalogRouter(db: DatabaseSync, includeDemoProducts: boolean) {
   const router = Router();
-  router.get('/products', (_req, res) => {
-    res.json(all<ProductRow>(db, publicProductQuery(includeDemoProducts) + ' ORDER BY p.featured DESC, p.id').map((row) => productView(db, row)));
+  router.get('/products', (req, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase().slice(0, 100) : '';
+    const products = all<ProductRow>(db, publicProductQuery(includeDemoProducts) + ' ORDER BY p.featured DESC, p.id').map((row) => productView(db, row));
+    res.json(query ? products.filter((product) => [product.name, product.description, product.type, product.category.name,
+      ...product.collections.map((collection) => collection.name), ...product.variants.flatMap((variant) => [variant.color, variant.sku])]
+      .some((value) => value.toLowerCase().includes(query))).slice(0, 8) : products);
   });
   router.get('/products/:slug', (req, res) => {
     const grouped = findGroupedSlug(db, req.params.slug);
