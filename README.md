@@ -46,9 +46,9 @@ The seed is for local or private demos and refuses to run with `NODE_ENV=product
 DATABASE_PATH=./data/catalog-review.sqlite npm run seed:catalog-drafts
 ```
 
-This optional command creates 26 inactive men’s trunk listings based on the photographed colors and waistband designs, with brand collections for Jockey, Tommy Hilfiger, and Calvin Klein. The drafts start without photos or sellable variants. Re-running the command preserves staff edits, including changes to draft names and URL slugs. It is disabled in production.
+Use **Catalog → Products → Import photographed styles** with an administrator or inventory account to prepare 26 men's trunk listings across Jockey, Tommy Hilfiger, and Calvin Klein. The same importer is available from the command above for local review. Each new listing starts as a draft with an inactive single-piece SKU priced at ৳100 and an inactive three-piece box priced at ৳300. The opening allocation is 5,002 singles and 1,666 boxes per style, totaling 10,000 pieces.
 
-Point the local API at the same database and use an administrator, inventory, or marketing account to review the drafts under **Catalog → Products**. For a fresh review database, create its first administrator with `npm run admin:create` using the same `DATABASE_PATH`. Add verified photos and merchandise details before activating the category, any brand collections you want public, and the applicable products and variants.
+For a fresh local database, create its first administrator with `npm run admin:create` using the same `DATABASE_PATH`. Upload the real product photos, confirm sizes for each SKU, and review the opening allocation in **Operations → Inventory**. Activate the category, the brand collections you want public, and the ready products and variants. Repeated imports skip styles that staff have already imported.
 
 ## Environment
 

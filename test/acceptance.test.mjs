@@ -196,6 +196,8 @@ async function verify(origin) {
   const winners = attempts.filter(value => value.id);
   assert.equal(winners.length, 1);
   assert.equal((await stock(scarce.id)).available, 0);
+  const unavailableQuote = await post(guest, '/checkout/quote', { items: [{ variantId: scarce.id, quantity: 1 }] }, { status: 409 });
+  assert.match(unavailableQuote.error, /no longer available in that quantity/);
   const cancelled = await post(orders, orderPath(winners[0].id, 'status'), { status: 'cancelled' });
   assert.equal(cancelled.status, 'cancelled');
   assert.deepEqual(await stock(scarce.id), { onHand: 1, reserved: 0, available: 1 });
@@ -302,14 +304,42 @@ async function verify(origin) {
   assert.match(badDiscount.error, /discount/i);
   const couponKey = key();
   const couponPayload = checkout(first.id, 2, { discountCode: discount.code.toLowerCase() });
-  const discounted = await post(guest, '/orders', couponPayload, { status: 201, idempotencyKey: couponKey });
+  const quotePath = '/checkout/quote';
+  const scopedQuoteError = await post(guest, quotePath, {
+    items: [{ variantId: second.id, quantity: 1 }], discountCode: discount.code,
+  }, { status: 400 });
+  assert.equal(scopedQuoteError.error, badDiscount.error);
+  await post(guest, quotePath, { items: [{ variantId: Number.MAX_SAFE_INTEGER, quantity: 1 }] }, { status: 409 });
+  await post(guest, quotePath, { items: [{ variantId: first.id, quantity: 99 }, { variantId: first.id, quantity: 1 }] }, { status: 400 });
+
+  const beforeQuote = await stock(first.id);
+  const orderCount = (await orders('/admin/orders')).length;
+  const checkoutQuote = await post(guest, quotePath, {
+    items: [{ variantId: first.id, quantity: 1 }, { variantId: first.id, quantity: 1 }],
+    discountCode: ` ${couponPayload.discountCode} `,
+  });
+  assert.equal(checkoutQuote.currency, 'BDT');
+  assert.deepEqual(checkoutQuote.items, [{ variantId: first.id, quantity: 2, unitPrice: first.price, productName: essential.name }]);
+  assert.equal(checkoutQuote.shipping, (await guest('/checkout/settings')).shippingFee);
+  assert.equal((await orders('/admin/orders')).length, orderCount);
+  assert.deepEqual(await stock(first.id), beforeQuote);
+  assert.equal((await marketing('/admin/discounts')).find(row => row.id === discount.id).redeemed, 0);
+
+  const changedTotal = await post(guest, '/orders', { ...couponPayload, expectedTotal: checkoutQuote.total - 1 }, { status: 409, idempotencyKey: couponKey });
+  assert.match(changedTotal.error, /order total changed/);
+  assert.deepEqual(await stock(first.id), beforeQuote);
+  assert.equal((await marketing('/admin/discounts')).find(row => row.id === discount.id).redeemed, 0);
+
+  const discounted = await post(guest, '/orders', { ...couponPayload, expectedTotal: checkoutQuote.total }, { status: 201, idempotencyKey: couponKey });
   assert.equal(discounted.discount, Math.floor(first.price * 2 * 0.1));
   assert.equal(discounted.total, discounted.subtotal - discounted.discount + discounted.shipping);
+  for (const field of ['subtotal', 'discount', 'shipping', 'total']) assert.equal(discounted[field], checkoutQuote[field]);
   assert.equal((await post(guest, '/orders', couponPayload, { status: 201, idempotencyKey: couponKey })).id, discounted.id);
   await post(guest, '/orders', couponPayload, { status: 409, idempotencyKey: key() });
+  await post(guest, quotePath, { items: couponPayload.items, discountCode: couponPayload.discountCode }, { status: 409 });
   assert.equal((await marketing('/admin/discounts')).find(row => row.id === discount.id).redeemed, 1);
   assert.match(await admin('/admin/reports/sales.csv', { raw: true }), new RegExp(order.code));
-  console.log('PASS scoped discount, server totals, single redemption, and sales CSV');
+  console.log('PASS read-only checkout quote, scoped discount, server totals, single redemption, and sales CSV');
 }
 
 const dataDir = await mkdtemp(join(tmpdir(), 'comfort-skin-api-'));

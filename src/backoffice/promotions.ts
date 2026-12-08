@@ -120,6 +120,7 @@ function validSignature(data: Buffer, type: keyof typeof types) {
 export function createPromotionRouter(db: DatabaseSync, uploadDir = process.env.UPLOAD_DIR ?? './data/uploads') {
   const router = Router()
   const marketing = requireRoles('admin', 'marketing')
+  const mediaStaff = requireRoles('admin', 'inventory', 'marketing')
   const uploads = resolve(uploadDir)
   const mediaData = (row: Row) => ({ ...rowJson(row), src: `/api/media/uploads/${String(row.filename)}` })
   const getBanner = (bannerId: number) => banner(record(db, 'banners', bannerId))
@@ -190,10 +191,10 @@ export function createPromotionRouter(db: DatabaseSync, uploadDir = process.env.
     })
   }
 
-  router.get('/admin/media', marketing, (_req, res) => {
+  router.get('/admin/media', mediaStaff, (_req, res) => {
     res.json(db.prepare('SELECT * FROM campaign_media ORDER BY id DESC').all().map(mediaData))
   })
-  router.post('/admin/media', marketing, express.raw({ type: Object.keys(types), limit: maxImageBytes }), (req, res) => {
+  router.post('/admin/media', mediaStaff, express.raw({ type: Object.keys(types), limit: maxImageBytes }), (req, res) => {
     const type = req.get('Content-Type')?.split(';')[0]?.trim() as keyof typeof types
     if (!Object.hasOwn(types, type) || !Buffer.isBuffer(req.body) || req.body.length > maxImageBytes || !validSignature(req.body, type)) {
       throw new HttpError(415, 'Upload a valid JPEG, PNG, or WebP image under 5 MB')

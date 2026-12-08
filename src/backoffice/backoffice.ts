@@ -5,6 +5,7 @@ import { hashPassword, requireRoles } from '../auth/auth.ts'
 import { emailContact } from '../auth/contact.ts'
 import { audit, HttpError, run, transaction } from '../db.ts'
 import { changeStock, getOrder } from '../commerce/orders.ts'
+import { seedCatalogDrafts, unassignedCatalogSize } from '../seed-catalog-drafts.ts'
 import { id, money, optionalText, parsePatch, quantity, record, requestKey, rowJson, shortText, sku, slug, uniqueVariants } from './backoffice-utils.ts'
 import type { Row } from './backoffice-utils.ts'
 
@@ -15,6 +16,7 @@ const imageSource = z.string().max(1_000).refine(value => /^\/(?:media|api\/medi
 const productInput = categoryInput.extend({
   categoryId: id,
   productType: shortText.default('underwear'),
+  active: z.boolean().default(false),
   fabric: optionalText,
   care: optionalText,
   sizeGuide: z.string().max(4_000).default(''),
@@ -146,6 +148,11 @@ export function createBackofficeRouter(db: DatabaseSync) {
   const administrator = requireRoles('admin')
   const staff = requireRoles('admin', 'inventory', 'orders', 'finance', 'marketing')
 
+  router.post('/admin/products/import-photographed-drafts', inventoryStaff, (req, res) => {
+    const created = seedCatalogDrafts(db, req.user!.id)
+    res.json({ created })
+  })
+
   const resourceRoutes = [
     { route: 'categories', table: 'categories', schema: categoryInput, read: catalogStaff, write: catalogStaff },
     { route: 'collections', table: 'collections', schema: categoryInput, read: catalogStaff, write: catalogStaff },
@@ -167,6 +174,9 @@ export function createBackofficeRouter(db: DatabaseSync) {
         ).get(entityId)) throw new HttpError(409, 'Move all stock out before disabling this location')
         if (table === 'variants' && existing && values.productId && existing.product_id !== values.productId) {
           throw new HttpError(409, 'An existing SKU cannot move to a different product')
+        }
+        if (table === 'variants' && Boolean(values.active ?? existing?.active) && (values.size ?? existing?.size) === unassignedCatalogSize) {
+          throw new HttpError(409, 'Enter the actual size before activating this SKU')
         }
         const saved = saveRecord(db, table, values, entityId)
         if (table === 'products' && Array.isArray(collectionIds)) {

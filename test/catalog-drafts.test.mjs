@@ -1,7 +1,19 @@
+/* global AbortSignal, fetch */
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { createApp } from '../src/app.ts';
+import { hashPassword } from '../src/auth/auth.ts';
+import { createBackofficeRouter } from '../src/backoffice/backoffice.ts';
+import { createPromotionRouter } from '../src/backoffice/promotions.ts';
+import { getConfig } from '../src/config.ts';
 import { migrate, openDatabase } from '../src/db.ts';
-import { seedCatalogDrafts } from '../src/seed-catalog-drafts.ts';
+import { seedCatalogDrafts, unassignedCatalogSize } from '../src/seed-catalog-drafts.ts';
 
 test('photographed catalog drafts stay private and preserve staff edits on repeat import', () => {
   const db = openDatabase(':memory:');
@@ -21,18 +33,106 @@ test('photographed catalog drafts stay private and preserve staff edits on repea
     assert.equal(db.prepare(`SELECT COUNT(*) AS total FROM products
       WHERE active = 0 AND demo = 0 AND product_type = 'trunk' AND images = '[]'
       AND category_id = ?`).get(category.id).total, 26);
-    assert.equal(db.prepare('SELECT COUNT(*) AS total FROM variants').get().total, 0);
-    assert.equal(db.prepare('SELECT COUNT(*) AS total FROM stock').get().total, 0);
+    const newVariants = db.prepare(`SELECT v.product_id, v.pack_size, v.price, v.size, v.active,
+      s.on_hand, s.reserved FROM variants v JOIN stock s ON s.variant_id = v.id ORDER BY v.product_id, v.pack_size`).all();
+    assert.equal(newVariants.length, 52);
+    for (let index = 0; index < newVariants.length; index += 2) {
+      const [single, box] = newVariants.slice(index, index + 2);
+      assert.equal(single.product_id, box.product_id);
+      assert.deepEqual([single.pack_size, single.price, single.on_hand], [1, 10_000, 5_002]);
+      assert.deepEqual([box.pack_size, box.price, box.on_hand], [3, 30_000, 1_666]);
+      assert.equal(single.pack_size * single.on_hand + box.pack_size * box.on_hand, 10_000);
+      for (const variant of [single, box]) {
+        assert.equal(variant.size, unassignedCatalogSize);
+        assert.equal(variant.active, 0);
+        assert.equal(variant.reserved, 0);
+      }
+    }
+    assert.equal(db.prepare("SELECT COUNT(*) AS total FROM stock_movements WHERE reason = 'catalog_opening_stock'").get().total, 52);
 
     const product = db.prepare("SELECT id FROM products WHERE slug = 'jockey-trunks-navy-tonal'").get();
     db.prepare('UPDATE products SET slug = ?, name = ? WHERE id = ?').run('reviewed-draft-slug', 'Staff-edited title', product.id);
     db.prepare("UPDATE collections SET slug = 'staff-jockey', name = 'Staff Jockey' WHERE slug = 'brand-jockey'").run();
     assert.equal(seedCatalogDrafts(db), 0);
     assert.equal(db.prepare('SELECT COUNT(*) AS total FROM products').get().total, 26);
+    assert.equal(db.prepare('SELECT COUNT(*) AS total FROM stock_movements').get().total, 52);
     assert.equal(db.prepare('SELECT COUNT(*) AS total FROM collections').get().total, 3);
     assert.equal(db.prepare("SELECT name FROM products WHERE slug = 'reviewed-draft-slug'").get().name, 'Staff-edited title');
     assert.equal(db.prepare("SELECT name FROM collections WHERE slug = 'staff-jockey'").get().name, 'Staff Jockey');
   } finally {
     db.close();
+  }
+});
+
+test('staff can prepare production catalog drafts and photos with separate promotion permissions', async () => {
+  const db = openDatabase(':memory:');
+  const uploadDir = await mkdtemp(join(tmpdir(), 'cs-catalog-'));
+  let server;
+  try {
+    migrate(db);
+    const password = randomUUID();
+    const passwordHash = hashPassword(password);
+    const insertStaff = db.prepare('INSERT INTO users (name, email, role, password_hash) VALUES (?, ?, ?, ?)');
+    const inventoryId = Number(insertStaff.run('Inventory', 'inventory@example.test', 'inventory', passwordHash).lastInsertRowid);
+    insertStaff.run('Marketing', 'marketing@example.test', 'marketing', passwordHash);
+    const config = getConfig({ NODE_ENV: 'production' });
+    server = createApp(db, config, [createBackofficeRouter(db), createPromotionRouter(db, uploadDir)], {}).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const request = (path, options) => fetch(origin + '/api' + path, { ...options, signal: AbortSignal.timeout(8_000) });
+    async function signIn(role) {
+      const response = await request('/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: `${role}@example.test`, password }) });
+      assert.equal(response.status, 200);
+      await response.json();
+      return response.headers.getSetCookie()[0].split(';', 1)[0];
+    }
+
+    const importPath = '/admin/products/import-photographed-drafts';
+    const inventoryHeaders = { Cookie: await signIn('inventory'), 'Content-Type': 'application/json' };
+    const marketingHeaders = { Cookie: await signIn('marketing') };
+    assert.equal((await request(importPath, { method: 'POST' })).status, 401);
+    assert.equal((await request(importPath, { method: 'POST', headers: marketingHeaders })).status, 403);
+    assert.deepEqual(await (await request(importPath, { method: 'POST', headers: inventoryHeaders })).json(), { created: 26 });
+    assert.deepEqual(await (await request(importPath, { method: 'POST', headers: inventoryHeaders })).json(), { created: 0 });
+    assert.equal(db.prepare("SELECT COUNT(*) AS total FROM stock_movements WHERE actor_id = ? AND reason = 'catalog_opening_stock'").get(inventoryId).total, 52);
+    assert.deepEqual(await (await request('/products')).json(), []);
+
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jqlsAAAAASUVORK5CYII=', 'base64');
+    const upload = await request('/admin/media', { method: 'POST', headers: { ...inventoryHeaders, 'Content-Type': 'image/png', 'X-Filename': 'test-photo.png' }, body: png });
+    assert.equal(upload.status, 201);
+    const asset = await upload.json();
+    assert.equal((await (await request('/admin/media', { headers: inventoryHeaders })).json())[0].id, asset.id);
+    assert.equal((await request('/admin/banners', { headers: inventoryHeaders })).status, 403);
+    assert.equal((await request('/admin/discounts', { headers: inventoryHeaders })).status, 403);
+
+    const product = db.prepare("SELECT id, category_id, slug FROM products WHERE slug = 'jockey-trunks-navy-tonal'").get();
+    const draftResponse = await request('/admin/products', { method: 'POST', headers: inventoryHeaders,
+      body: JSON.stringify({ name: 'New product', slug: 'new-product', categoryId: product.category_id }) });
+    assert.equal(draftResponse.status, 201);
+    const newDraft = await draftResponse.json();
+    assert.equal(newDraft.active, false);
+    assert.equal(newDraft.demo, false);
+
+    db.prepare('UPDATE categories SET active = 1 WHERE id = ?').run(product.category_id);
+    const productPath = `/admin/products/${product.id}`;
+    assert.equal((await request(productPath, { method: 'PATCH', headers: inventoryHeaders,
+      body: JSON.stringify({ active: true, images: [{ src: asset.src, alt: 'Trunk photo' }] }) })).status, 200);
+    assert.equal((await request(`/products/${product.slug}`)).status, 404);
+
+    const variant = db.prepare('SELECT id FROM variants WHERE product_id = ? AND pack_size = 1').get(product.id);
+    const variantPath = `/admin/variants/${variant.id}`;
+    assert.equal((await request(variantPath, { method: 'PATCH', headers: inventoryHeaders, body: JSON.stringify({ active: true }) })).status, 409);
+    assert.equal((await request(variantPath, { method: 'PATCH', headers: inventoryHeaders, body: JSON.stringify({ size: 'M', active: true }) })).status, 200);
+    const productResponse = await request(`/products/${product.slug}`);
+    assert.equal(productResponse.status, 200);
+    assert.equal((await productResponse.json()).variants.length, 1);
+    db.prepare('UPDATE products SET demo = 1 WHERE id = ?').run(product.id);
+    assert.equal((await request(`/products/${product.slug}`)).status, 404);
+    assert.deepEqual(await (await request('/products')).json(), []);
+  } finally {
+    if (server) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    db.close();
+    await rm(uploadDir, { force: true, recursive: true });
   }
 });

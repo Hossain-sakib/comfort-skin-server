@@ -6,6 +6,8 @@ interface StockBalance {
   reserved: number;
 }
 
+const expiredReservation = "orders.status = 'placed' AND orders.payment_status = 'pending' AND orders.expires_at <= ?";
+
 export function changeStock(db: DatabaseSync, entry: {
   variantId: number;
   locationId: number;
@@ -38,14 +40,35 @@ export function changeStock(db: DatabaseSync, entry: {
   });
 }
 
-export function reserveLine(db: DatabaseSync, line: { orderId: number; lineId: number; variantId: number; quantity: number; actorId?: number }) {
+function availableStock(db: DatabaseSync, variantId: number) {
   const locations = all<{ location_id: number; available: number }>(db, `SELECT s.location_id, s.on_hand - s.reserved AS available
     FROM stock s JOIN locations l ON l.id = s.location_id
     WHERE s.variant_id = ? AND l.active = 1 AND s.on_hand > s.reserved
-    ORDER BY available DESC, s.location_id`, line.variantId);
-  if (locations.reduce((sum, row) => sum + row.available, 0) < line.quantity) {
+    ORDER BY available DESC, s.location_id`, variantId);
+  return { locations, available: locations.reduce((sum, row) => sum + row.available, 0) };
+}
+
+function requireQuantity(available: number, quantity: number) {
+  if (available < quantity) {
     throw new HttpError(409, 'One or more selected sizes are no longer available in that quantity.');
   }
+}
+
+export function verifyCheckoutStock(db: DatabaseSync, variantId: number, quantity: number, now: number) {
+  const { available } = availableStock(db, variantId);
+  if (available >= quantity) return;
+  // Order placement releases these holds before reserving stock. A quote only counts them.
+  const expired = one<{ quantity: number }>(db, `SELECT COALESCE(SUM(a.quantity), 0) AS quantity FROM orders
+    JOIN order_lines ol ON ol.order_id = orders.id
+    JOIN order_allocations a ON a.line_id = ol.id
+    JOIN locations l ON l.id = a.location_id
+    WHERE ${expiredReservation} AND ol.variant_id = ? AND a.state = 'reserved' AND l.active = 1`, now, variantId);
+  requireQuantity(available + (expired?.quantity ?? 0), quantity);
+}
+
+export function reserveLine(db: DatabaseSync, line: { orderId: number; lineId: number; variantId: number; quantity: number; actorId?: number }) {
+  const { locations, available } = availableStock(db, line.variantId);
+  requireQuantity(available, line.quantity);
   let remaining = line.quantity;
   for (const location of locations) {
     const quantity = Math.min(remaining, location.available);
@@ -72,8 +95,7 @@ export function finishReservation(db: DatabaseSync, orderId: number, mode: 'rele
 export function expireReservations(db: DatabaseSync, now = Date.now()) {
   return transaction(db, () => {
     // Processing is staff-accepted fulfillment. Paid orders stay reserved for staff.
-    const orders = all<{ id: number }>(db, `SELECT id FROM orders
-      WHERE status = 'placed' AND payment_status = 'pending' AND expires_at <= ?`, now);
+    const orders = all<{ id: number }>(db, `SELECT id FROM orders WHERE ${expiredReservation}`, now);
     for (const order of orders) {
       finishReservation(db, order.id, 'released', 'order_expired');
       run(db, `UPDATE orders SET status = 'expired', updated_at = CURRENT_TIMESTAMP WHERE id = ?`, order.id);

@@ -14,9 +14,6 @@ type VariantRow = {
   pack_size: number; price: number; availability: number;
 };
 
-const products = `SELECT p.*, c.name AS category_name, c.slug AS category_slug
-  FROM products p JOIN categories c ON c.id = p.category_id WHERE p.active = 1 AND c.active = 1`;
-
 function productView(db: DatabaseSync, product: ProductRow) {
   const variants = all<VariantRow>(db, `SELECT v.id, v.sku, v.color, v.size, v.pack_size, v.price,
       COALESCE(SUM(CASE WHEN l.active = 1 THEN s.on_hand - s.reserved ELSE 0 END), 0) AS availability
@@ -41,8 +38,11 @@ function productView(db: DatabaseSync, product: ProductRow) {
   };
 }
 
-export function createCatalogRouter(db: DatabaseSync) {
+export function createCatalogRouter(db: DatabaseSync, includeDemoProducts: boolean) {
   const router = Router();
+  const products = `SELECT p.*, c.name AS category_name, c.slug AS category_slug
+    FROM products p JOIN categories c ON c.id = p.category_id WHERE p.active = 1 AND c.active = 1` +
+    (includeDemoProducts ? '' : ' AND p.demo = 0 AND EXISTS (SELECT 1 FROM variants v WHERE v.product_id = p.id AND v.active = 1)');
   router.get('/products', (_req, res) => {
     res.json(all<ProductRow>(db, products + ' ORDER BY p.featured DESC, p.id').map((row) => productView(db, row)));
   });

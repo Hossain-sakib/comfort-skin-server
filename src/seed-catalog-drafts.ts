@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
+import { changeStock } from './commerce/stock.ts';
 import { getConfig } from './config.ts';
 import { audit, migrate, one, openDatabase, run, transaction } from './db.ts';
 
@@ -51,6 +52,14 @@ const brands = [
 ] as const;
 
 const importAction = 'seed_catalog_draft';
+const openingPieces = 10_000;
+const unitPrice = 10_000;
+const threePiecePacks = Math.floor(openingPieces / 2 / 3);
+const openingPacks = [
+  { packSize: 1, suffix: 'SINGLE', quantity: openingPieces - threePiecePacks * 3 },
+  { packSize: 3, suffix: 'BOX3', quantity: threePiecePacks },
+];
+export const unassignedCatalogSize = 'Size to confirm';
 
 function importedId(db: DatabaseSync, entity: string, sourceSlug: string) {
   return one<{ id: number }>(db, `SELECT CAST(entity_id AS INTEGER) AS id FROM audit_log
@@ -58,7 +67,7 @@ function importedId(db: DatabaseSync, entity: string, sourceSlug: string) {
   entity, importAction, sourceSlug)?.id;
 }
 
-function draftGroupId(db: DatabaseSync, table: 'categories' | 'collections', slug: string, name: string) {
+function draftGroupId(db: DatabaseSync, table: 'categories' | 'collections', slug: string, name: string, actorId?: number) {
   const entity = table === 'categories' ? 'category' : 'collection';
   const recordedId = importedId(db, entity, slug);
   if (recordedId && one(db, `SELECT id FROM ${table} WHERE id = ?`, recordedId)) return recordedId;
@@ -67,16 +76,28 @@ function draftGroupId(db: DatabaseSync, table: 'categories' | 'collections', slu
 
   const result = run(db, `INSERT INTO ${table} (slug, name, active) VALUES (?, ?, 0)`, slug, name);
   const id = Number(result.lastInsertRowid);
-  audit(db, { action: importAction, entity, entityId: id, details: { sourceSlug: slug } });
+  audit(db, { actorId, action: importAction, entity, entityId: id, details: { sourceSlug: slug } });
   return id;
 }
 
-export function seedCatalogDrafts(db: DatabaseSync) {
+function openingStockLocation(db: DatabaseSync, actorId?: number) {
+  const code = 'CATALOG-OPENING';
+  const recordedId = importedId(db, 'location', code);
+  if (recordedId && one(db, 'SELECT id FROM locations WHERE id = ?', recordedId)) return recordedId;
+  const existing = one<{ id: number }>(db, 'SELECT id FROM locations WHERE code = ?', code);
+  if (existing) return existing.id;
+  const id = Number(run(db, 'INSERT INTO locations (code, name) VALUES (?, ?)', code, 'Catalog opening stock').lastInsertRowid);
+  audit(db, { actorId, action: importAction, entity: 'location', entityId: id, details: { sourceSlug: code } });
+  return id;
+}
+
+export function seedCatalogDrafts(db: DatabaseSync, actorId?: number) {
   return transaction(db, () => {
-    const categoryId = draftGroupId(db, 'categories', 'mens-trunks', 'Men’s Trunks');
+    const categoryId = draftGroupId(db, 'categories', 'mens-trunks', 'Men’s Trunks', actorId);
+    let locationId: number | undefined;
     let created = 0;
     for (const brand of brands) {
-      const collectionId = draftGroupId(db, 'collections', `brand-${brand.slug}`, brand.name);
+      const collectionId = draftGroupId(db, 'collections', `brand-${brand.slug}`, brand.name, actorId);
       for (const [colorSlug, colorName, description] of brand.appearances) {
         const sourceSlug = `${brand.slug}-trunks-${colorSlug}`;
         // The import audit key remains stable when staff change a listing's slug.
@@ -89,7 +110,14 @@ export function seedCatalogDrafts(db: DatabaseSync) {
         if (!product) continue;
 
         run(db, 'INSERT INTO product_collections (product_id, collection_id) VALUES (?, ?)', product.id, collectionId);
-        audit(db, { action: importAction, entity: 'product', entityId: product.id, details: { sourceSlug } });
+        locationId ??= openingStockLocation(db, actorId);
+        for (const { packSize, suffix, quantity } of openingPacks) {
+          const sku = `CS-${product.id}-${suffix}`;
+          const variantId = Number(run(db, `INSERT INTO variants (product_id, sku, color, size, pack_size, price, active)
+            VALUES (?, ?, ?, ?, ?, ?, 0)`, product.id, sku, colorName, unassignedCatalogSize, packSize, unitPrice * packSize).lastInsertRowid);
+          changeStock(db, { actorId, variantId, locationId, onHandDelta: quantity, reservedDelta: 0, reason: 'catalog_opening_stock' });
+        }
+        audit(db, { actorId, action: importAction, entity: 'product', entityId: product.id, details: { sourceSlug } });
         created += 1;
       }
     }
@@ -99,7 +127,7 @@ export function seedCatalogDrafts(db: DatabaseSync) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const config = getConfig();
-  if (config.environment === 'production') throw new Error('Catalog draft setup is only available in local development or test.');
+  if (config.environment === 'production') throw new Error('Use the Products dashboard to import catalog drafts in production.');
   const db = openDatabase(config.databasePath);
   try {
     migrate(db);
