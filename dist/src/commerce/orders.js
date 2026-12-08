@@ -6,7 +6,7 @@ import { getConfig } from "../config.js";
 import { emailContact, phoneContact } from "../auth/contact.js";
 import { customerForCheckout } from "../auth/contact-auth.js";
 import { all, audit, HttpError, isoDate, one, run, transaction } from "../db.js";
-import { changeStock, expireReservations, finishReservation, reserveLine } from "./stock.js";
+import { changeStock, expireReservations, finishReservation, reserveLine, verifyCheckoutStock } from "./stock.js";
 import { consumeDiscount, resolveDiscount } from "../backoffice/promotions.js";
 export { changeStock, expireReservations };
 const id = z.coerce.number().safe().int().positive();
@@ -19,6 +19,7 @@ const field = z.string().trim().min(1).max(120);
 const optionalField = z.string().trim().max(120).optional();
 const paymentMethod = z.enum(['cod', 'manual']);
 const discountCode = z.string().trim().max(40).transform((code) => code.toUpperCase()).optional();
+const quoteInput = z.object({ items, discountCode });
 const orderInput = z.object({
     items,
     customer: z.object({ name: field, phone, email }),
@@ -28,7 +29,7 @@ const orderInput = z.object({
 const retailInput = z.object({
     items,
     address: z.object({ name: field, phone, email, street: field, line2: optionalField, area: field, district: field, division: field, postalCode: optionalField }),
-    paymentMethod, discountCode,
+    paymentMethod, discountCode, expectedTotal: amount.optional(),
 });
 const awaitingCollection = {
     initialState: (total) => total === 0 ? 'paid' : 'pending',
@@ -68,7 +69,7 @@ export function getOrder(db, orderId) {
         })),
     };
 }
-function prepareLines(db, requested, channel, overrides) {
+function prepareLines(db, requested, channel, allowDemo, overrides) {
     const counts = new Map();
     for (const item of requested)
         counts.set(item.variantId, (counts.get(item.variantId) ?? 0) + item.quantity);
@@ -78,7 +79,7 @@ function prepareLines(db, requested, channel, overrides) {
             throw new HttpError(400, 'Requested quantity exceeds the limit for a variant.');
         const variant = one(db, `SELECT v.*, p.name AS product_name FROM variants v
       JOIN products p ON p.id = v.product_id JOIN categories c ON c.id = p.category_id
-      WHERE v.id = ? AND v.active = 1 AND p.active = 1 AND c.active = 1`, variantId);
+      WHERE v.id = ? AND v.active = 1 AND p.active = 1 AND c.active = 1 AND (? = 1 OR p.demo = 0)`, variantId, Number(allowDemo));
         if (!variant)
             throw new HttpError(409, 'A selected product is no longer available.');
         const unitPrice = overrides ? prices.get(variantId) : variant.price;
@@ -87,6 +88,30 @@ function prepareLines(db, requested, channel, overrides) {
         }
         return { ...variant, variantId, productId: variant.product_id, quantity, unitPrice };
     });
+}
+function priceOrder(db, lines, shipping, code) {
+    const subtotal = lines.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0);
+    if (!Number.isSafeInteger(subtotal))
+        throw new HttpError(400, 'Order value is outside the supported range.');
+    const discount = resolveDiscount(db, code, lines);
+    const reduction = discount?.amount ?? 0;
+    const total = subtotal - reduction + shipping;
+    if (!Number.isSafeInteger(total))
+        throw new HttpError(400, 'Order value is outside the supported range.');
+    return { subtotal, discount, reduction, shipping, total };
+}
+function quoteCheckout(db, input, config) {
+    return transaction(db, () => {
+        const lines = prepareLines(db, input.items, 'retail', config.environment !== 'production');
+        const { subtotal, reduction, shipping, total } = priceOrder(db, lines, config.shippingFee, input.discountCode);
+        const now = Date.now();
+        for (const line of lines)
+            verifyCheckoutStock(db, line.variantId, line.quantity, now);
+        return {
+            currency: 'BDT', subtotal, shipping, discount: reduction, total,
+            items: lines.map(({ variantId, quantity, unitPrice, product_name }) => ({ variantId, quantity, unitPrice, productName: product_name })),
+        };
+    }, 'DEFERRED');
 }
 export function placeOrder(db, options) {
     const input = orderInput.parse(options.input);
@@ -110,16 +135,13 @@ export function placeOrder(db, options) {
             if (open.count >= 3)
                 throw new HttpError(429, 'You have several orders awaiting shipment. Contact support to place another order.');
         }
-        const lines = prepareLines(db, input.items, channel, options.priceLines);
-        const subtotal = lines.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0);
-        if (!Number.isSafeInteger(subtotal))
-            throw new HttpError(400, 'Order value is outside the supported range.');
-        const discount = channel === 'retail' && !options.exchangeFor ? resolveDiscount(db, input.discountCode, lines) : undefined;
-        const reduction = discount?.amount ?? 0;
-        const shipping = options.exchangeFor ? 0 : settings.shippingFee;
-        const total = subtotal - reduction + shipping;
-        if (!Number.isSafeInteger(total))
-            throw new HttpError(400, 'Order value is outside the supported range.');
+        const allowDemo = options.exchangeFor !== undefined || settings.environment !== 'production';
+        const lines = prepareLines(db, input.items, channel, allowDemo, options.priceLines);
+        const codeForPricing = channel === 'retail' && !options.exchangeFor ? input.discountCode : undefined;
+        const { subtotal, discount, reduction, shipping, total } = priceOrder(db, lines, options.exchangeFor ? 0 : settings.shippingFee, codeForPricing);
+        if (options.expectedTotal !== undefined && options.expectedTotal !== total) {
+            throw new HttpError(409, 'Your order total changed. Review the updated total before placing your order.');
+        }
         const code = 'CS-' + randomBytes(10).toString('hex').toUpperCase();
         const expiry = Date.now() + settings.reservationMinutes * 60_000;
         const insert = run(db, `INSERT INTO orders (code, customer_id, customer_name, email, phone, address, channel, payment_method,
@@ -297,6 +319,9 @@ export function createCommerceRouter(db, config, verificationMethods = []) {
     router.get('/checkout/settings', (_req, res) => res.json({
         currency: 'BDT', shippingFee: config.shippingFee, verificationRequired: config.contactVerificationRequired, verificationMethods,
     }));
+    router.post('/checkout/quote', (req, res) => {
+        res.json(quoteCheckout(db, quoteInput.parse(req.body), config));
+    });
     router.post('/orders', (req, res) => {
         const input = retailInput.parse(req.body);
         const { name, email: contactEmail, phone: mobile, street, district, ...address } = input.address;
@@ -305,7 +330,7 @@ export function createCommerceRouter(db, config, verificationMethods = []) {
             input: { items: input.items, customer,
                 address: { ...address, line1: street, city: district, district },
                 paymentMethod: input.paymentMethod, discountCode: input.discountCode },
-            actor: req.user, idempotencyKey: req.get('Idempotency-Key'), settings: config,
+            actor: req.user, idempotencyKey: req.get('Idempotency-Key'), settings: config, expectedTotal: input.expectedTotal,
         };
         if (!config.contactVerificationRequired) {
             res.status(201).json(placeOrder(db, orderOptions));

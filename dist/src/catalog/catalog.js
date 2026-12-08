@@ -1,7 +1,5 @@
 import { Router } from 'express';
 import { all, HttpError, one } from "../db.js";
-const products = `SELECT p.*, c.name AS category_name, c.slug AS category_slug
-  FROM products p JOIN categories c ON c.id = p.category_id WHERE p.active = 1 AND c.active = 1`;
 function productView(db, product) {
     const variants = all(db, `SELECT v.id, v.sku, v.color, v.size, v.pack_size, v.price,
       COALESCE(SUM(CASE WHEN l.active = 1 THEN s.on_hand - s.reserved ELSE 0 END), 0) AS availability
@@ -25,8 +23,11 @@ function productView(db, product) {
         })),
     };
 }
-export function createCatalogRouter(db) {
+export function createCatalogRouter(db, includeDemoProducts) {
     const router = Router();
+    const products = `SELECT p.*, c.name AS category_name, c.slug AS category_slug
+    FROM products p JOIN categories c ON c.id = p.category_id WHERE p.active = 1 AND c.active = 1` +
+        (includeDemoProducts ? '' : ' AND p.demo = 0 AND EXISTS (SELECT 1 FROM variants v WHERE v.product_id = p.id AND v.active = 1)');
     router.get('/products', (_req, res) => {
         res.json(all(db, products + ' ORDER BY p.featured DESC, p.id').map((row) => productView(db, row)));
     });

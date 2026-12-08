@@ -28,12 +28,12 @@ export function run(db, sql, ...params) {
 let nextSavepoint = 0;
 /**
  * The callback must be synchronous so the connection cannot be reused between
- * statements. BEGIN IMMEDIATE serializes writers across database connections.
+ * statements. Use a deferred transaction to take a read snapshot without locking writers.
  */
-export function transaction(db, operation) {
+export function transaction(db, operation, mode = 'IMMEDIATE') {
     const nested = db.isTransaction;
     const point = `cs_${++nextSavepoint}`;
-    db.exec(nested ? `SAVEPOINT ${point}` : 'BEGIN IMMEDIATE');
+    db.exec(nested ? `SAVEPOINT ${point}` : `BEGIN ${mode}`);
     try {
         const result = operation();
         db.exec(nested ? `RELEASE ${point}` : 'COMMIT');

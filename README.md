@@ -16,7 +16,30 @@ tar -xzf "$cs_archive" -C "$cs_app" --strip-components=1 &&
 install -d -m 700 "$HOME/comfort-skin-data"
 ```
 
-For an existing installation, extract a new release separately. Stop the app and back up the SQLite database and uploads before swapping the release directory. Keep `DATABASE_PATH` and `UPLOAD_DIR` pointing at the persistent data.
+## Update an existing installation
+
+For the currently installed Comfort Skin app, open **comfortskinbd.com → Developer → Terminal**. Run the commands below in the same terminal session. They unpack the release separately and check the expected app and release files before copying the update. The app's database, uploads, startup settings, and environment variables stay in their existing locations.
+
+```sh
+cs_app="$HOME/websites/comfortskinbd.com/comfort-skin-live"
+cs_stage=$(mktemp -d) &&
+curl -fsSL 'https://codeload.github.com/Hossain-sakib/comfort-skin-server/tar.gz/refs/heads/codex/hostnin-deploy' -o "$cs_stage/release.tar.gz" &&
+mkdir "$cs_stage/release" &&
+tar -xzf "$cs_stage/release.tar.gz" -C "$cs_stage/release" --strip-components=1 &&
+test -f "$cs_app/passenger.cjs" &&
+test -f "$cs_stage/release/dist/src/server.js" &&
+test -f "$cs_stage/release/storefront/index.html" &&
+cmp "$cs_stage/release/package-lock.json" "$cs_app/package-lock.json" &&
+cp -a "$cs_stage/release/dist/." "$cs_app/dist/" &&
+cp -a "$cs_stage/release/migrations/." "$cs_app/migrations/" &&
+cp -a "$cs_stage/release/storefront/assets/." "$cs_app/storefront/assets/" &&
+cp -a "$cs_stage/release/storefront/brand/." "$cs_app/storefront/brand/" &&
+cp "$cs_stage/release/storefront/index.html" "$cs_app/storefront/index.html"
+```
+
+This update uses the installed runtime dependencies. If `cmp` reports a difference, check the installed version before copying files. After the copy succeeds, restart the **comfortskinbd.com** Node.js app and follow the verification steps below.
+
+## App settings
 
 In the **Node.js** page for Comfort Skin, create an app with these settings.
 
@@ -53,4 +76,7 @@ Checkout requires one verified contact. Configure both senders if shoppers shoul
 
 Start or restart the Comfort Skin app. Check `/`, `/admin`, and `/api/health` over HTTPS. The app applies SQL migrations on startup and starts with an empty catalog on a fresh database.
 
-Use the [administrator setup instructions](https://github.com/Hossain-sakib/comfort-skin-server/tree/codex/comfort-skin-launch#same-origin-hosting-with-passenger) to create the first staff account. Sign in at `/admin` to add product images, prices, variants, and stock. Verify test orders with both configured code delivery methods before making products available. Cash on delivery and manual payment are available. bKash, Nagad, and Rocket require the approved merchant integration.
+1. Use the [administrator setup instructions](https://github.com/Hossain-sakib/comfort-skin-server/tree/codex/comfort-skin-launch#same-origin-hosting-with-passenger) to create the first staff account if needed.
+2. In `/admin`, use **Catalog → Products** to import the 26 Jockey, Tommy Hilfiger, and Calvin Klein draft listings. Each draft starts with a ৳100 single and a ৳300 box of three. Its opening inventory allocates the 10,000 pieces to 5,002 singles and 1,666 boxes. Add the original photos and confirmed sizes and adjust the inventory allocations in **Inventory** before activating the applicable products and variants.
+3. In **Marketing → Campaign banners**, upload approved desktop and mobile images. Publish the home campaign with its headline, destination, and image descriptions.
+4. Check `/api/checkout/settings` for the configured verification methods. Test delivery with each sender shoppers can select, then confirm the order, stock reservation, and account history. Cash on delivery and manual payment are available. bKash, Nagad, and Rocket require the approved merchant integration.

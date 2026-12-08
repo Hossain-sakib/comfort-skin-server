@@ -61,7 +61,7 @@ function approvedList(db, userId) {
     }
     return record(db, 'wholesale_price_lists', Number(profile.price_list_id));
 }
-function getPricing(db, list, items) {
+function getPricing(db, list, items, includeDemoProducts) {
     const minimum = Number(list.minimum_quantity);
     if (items.reduce((sum, item) => sum + item.quantity, 0) < minimum) {
         throw new HttpError(400, `Wholesale orders require at least ${minimum} units`);
@@ -70,10 +70,11 @@ function getPricing(db, list, items) {
     SELECT wp.unit_price FROM wholesale_prices wp
     JOIN variants v ON v.id = wp.variant_id JOIN products p ON p.id = v.product_id JOIN categories c ON c.id = p.category_id
     WHERE wp.price_list_id = ? AND wp.variant_id = ? AND wp.minimum_quantity <= ?
-    AND v.active = 1 AND p.active = 1 AND c.active = 1 ORDER BY wp.minimum_quantity DESC LIMIT 1
+    AND v.active = 1 AND p.active = 1 AND c.active = 1 AND (p.demo = 0 OR ? = 1)
+    ORDER BY wp.minimum_quantity DESC LIMIT 1
   `);
     return items.map(item => {
-        const price = match.get(Number(list.id), item.variantId, item.quantity);
+        const price = match.get(Number(list.id), item.variantId, item.quantity, Number(includeDemoProducts));
         if (!price)
             throw new HttpError(400, 'A selected SKU is ineligible or below its minimum quantity');
         return { variantId: item.variantId, unitPrice: Number(price.unit_price) };
@@ -105,6 +106,7 @@ function requested(db, row) {
 }
 export function createWholesaleRouter(db, settings = getConfig()) {
     const router = Router();
+    const includeDemoProducts = settings.environment !== 'production';
     const buyerAccount = requireRoles('customer');
     const orderTeam = requireRoles('admin', 'orders');
     const wholesaleReaders = requireRoles('admin', 'orders', 'finance');
@@ -137,11 +139,11 @@ export function createWholesaleRouter(db, settings = getConfig()) {
       SELECT v.id AS variant_id, v.sku, p.name AS product_name, v.color, v.size, v.pack_size,
         COALESCE((SELECT SUM(s.on_hand - s.reserved) FROM stock s JOIN locations l ON l.id = s.location_id WHERE s.variant_id = v.id AND l.active = 1), 0) AS available
       FROM variants v JOIN products p ON p.id = v.product_id JOIN categories c ON c.id = p.category_id
-      WHERE v.active = 1 AND p.active = 1 AND c.active = 1 AND EXISTS (
+      WHERE v.active = 1 AND p.active = 1 AND c.active = 1 AND (p.demo = 0 OR ? = 1) AND EXISTS (
         SELECT 1 FROM wholesale_prices wp WHERE wp.price_list_id = ? AND wp.variant_id = v.id
       )
       ORDER BY p.name, v.color, v.size, v.pack_size
-    `).all(listId);
+    `).all(Number(includeDemoProducts), listId);
         const prices = db.prepare('SELECT minimum_quantity, unit_price FROM wholesale_prices WHERE price_list_id = ? AND variant_id = ? ORDER BY minimum_quantity');
         res.set('Cache-Control', 'private, no-store').json({
             minimumQuantity: Number(list.minimum_quantity),
@@ -178,7 +180,7 @@ export function createWholesaleRouter(db, settings = getConfig()) {
                     throw new HttpError(409, 'Idempotency key is already used for a different order');
                 return getOrder(db, Number(prior.order_id));
             }
-            const priceLines = getPricing(db, list, input.items);
+            const priceLines = getPricing(db, list, input.items, includeDemoProducts);
             const created = placeOrder(db, { input, actor, channel: 'wholesale', priceLines, idempotencyKey: `direct:${createHash('sha256').update(key).digest('hex')}`, settings });
             run(db, 'INSERT INTO wholesale_order_retries VALUES (?, ?, ?, ?)', actor.id, key, inputJson, created.id);
             return created;
@@ -203,7 +205,7 @@ export function createWholesaleRouter(db, settings = getConfig()) {
                     throw new HttpError(409, 'Idempotency key is already used for a different request');
                 return requested(db, prior);
             }
-            getPricing(db, list, input.items);
+            getPricing(db, list, input.items, includeDemoProducts);
             const requestId = Number(run(db, 'INSERT INTO wholesale_requests (user_id, input_json, request_key) VALUES (?, ?, ?)', actorId, inputJson, key).lastInsertRowid);
             audit(db, { actorId, action: 'request_quote', entity: 'wholesale_request', entityId: requestId });
             return requested(db, record(db, 'wholesale_requests', requestId));
@@ -286,7 +288,7 @@ export function createWholesaleRouter(db, settings = getConfig()) {
                 throw new HttpError(409, 'A converted request cannot be quoted');
             const list = approvedList(db, Number(row.user_id));
             const checkout = JSON.parse(String(row.input_json));
-            const prices = getPricing(db, list, checkout.items);
+            const prices = getPricing(db, list, checkout.items, includeDemoProducts);
             const byVariant = new Map(prices.map(price => [price.variantId, price.unitPrice]));
             const subtotal = checkout.items.reduce((sum, item) => sum + item.quantity * byVariant.get(item.variantId), 0);
             const shipping = settings.shippingFee;
@@ -315,7 +317,7 @@ export function createWholesaleRouter(db, settings = getConfig()) {
             const quote = row.quote_json ? JSON.parse(String(row.quote_json)) : null;
             if (quote && String(row.quote_expires_at) <= new Date().toISOString())
                 throw new HttpError(409, 'Issue a new quote before converting this expired request');
-            const priceLines = quote?.prices ?? getPricing(db, list, input.items);
+            const priceLines = quote?.prices ?? getPricing(db, list, input.items, includeDemoProducts);
             const order = placeOrder(db, {
                 input, actor, channel: 'wholesale', priceLines, idempotencyKey: `quote-convert:${requestId}`,
                 settings: quote ? { ...settings, shippingFee: quote.shipping } : settings,
