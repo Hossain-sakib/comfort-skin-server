@@ -13,7 +13,7 @@ import { createBackofficeRouter } from '../src/backoffice/backoffice.ts';
 import { createPromotionRouter } from '../src/backoffice/promotions.ts';
 import { getConfig } from '../src/config.ts';
 import { migrate, openDatabase } from '../src/db.ts';
-import { seedCatalogDrafts, unassignedCatalogSize } from '../src/seed-catalog-drafts.ts';
+import { publishCatalogPreview, seedCatalogDrafts, unassignedCatalogSize } from '../src/seed-catalog-drafts.ts';
 
 test('photographed catalog drafts stay private and preserve staff edits on repeat import', () => {
   const db = openDatabase(':memory:');
@@ -130,6 +130,29 @@ test('staff can prepare production catalog drafts and photos with separate promo
     db.prepare('UPDATE products SET demo = 1 WHERE id = ?').run(product.id);
     assert.equal((await request(`/products/${product.slug}`)).status, 404);
     assert.deepEqual(await (await request('/products')).json(), []);
+
+    const publishPath = '/admin/products/publish-catalog-preview';
+    assert.equal((await request(publishPath, { method: 'POST' })).status, 401);
+    assert.equal((await request(publishPath, { method: 'POST', headers: marketingHeaders })).status, 403);
+    assert.deepEqual(await (await request(publishPath, { method: 'POST', headers: inventoryHeaders })).json(), { created: 0, published: 25 });
+    const preparedListings = await (await request('/admin/products', { headers: inventoryHeaders })).json();
+    assert.equal(preparedListings.filter(product => product.storefrontStatus === 'Preview').length, 25);
+    const previews = await (await request('/products')).json();
+    assert.equal(previews.length, 25);
+    assert.deepEqual(await (await request('/collections')).json().then(groups => groups.map(group => group.name)), ['Calvin Klein', 'Jockey', 'Tommy Hilfiger']);
+    for (const preview of previews) {
+      assert.equal(preview.preview, true);
+      assert.deepEqual(preview.variants, []);
+      assert.deepEqual(preview.packOptions, [{ pack: 1, price: 10_000 }, { pack: 3, price: 30_000 }]);
+    }
+    const archived = previews[0];
+    const inactive = db.prepare('SELECT id FROM variants WHERE product_id = ?').get(archived.id);
+    const quote = await request('/checkout/quote', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ variantId: inactive.id, quantity: 1 }] }) });
+    assert.equal(quote.status, 409);
+    db.prepare('UPDATE products SET active = 0 WHERE id = ?').run(archived.id);
+    assert.deepEqual(publishCatalogPreview(db), { created: 0, published: 0 });
+    assert.equal((await request(`/products/${archived.slug}`)).status, 404);
   } finally {
     if (server) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     db.close();

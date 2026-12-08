@@ -50,6 +50,8 @@ Use **Catalog → Products → Import photographed styles** with an administrato
 
 For a fresh local database, create its first administrator with `npm run admin:create` using the same `DATABASE_PATH`. Upload the real product photos, confirm sizes for each SKU, and review the opening allocation in **Operations → Inventory**. Activate the category, the brand collections you want public, and the ready products and variants. Repeated imports skip styles that staff have already imported.
 
+To make the identified styles browseable before activating the SKUs, choose **Publish catalog previews** in **Catalog → Products** or run `node dist/src/seed-catalog-drafts.js --publish-preview` with the existing `DATABASE_PATH`. Visitors can view styles and pack prices. Checkout requires an active variant.
+
 ## Environment
 
 | Variable | Purpose |
