@@ -1,20 +1,63 @@
 {
   "jockey-trunks": [
-    {"src":"/catalog/jockey-navy-silver.webp","alt":"Navy Jockey trunk with a silver-gray waistband, front view","kind":"product","color":"Navy with Silver-Gray Waistband"},
-    {"src":"/catalog/jockey-classic-colours.webp","alt":"Jockey trunk colour range in navy, charcoal, heather gray and black","kind":"product"},
-    {"src":"/catalog/jockey-contrast-colours.webp","alt":"Jockey trunk colour range in burgundy, beige, red, black, olive and navy","kind":"product"},
-    {"src":"/catalog/jockey-retail-box.webp","alt":"Original Jockey USA Originals cotton stretch trunks box front","kind":"packaging"}
+    {
+      "src": "/catalog/jockey-navy-silver.webp",
+      "alt": "Original Jockey flat lay in navy, gray and black",
+      "kind": "product"
+    },
+    {
+      "src": "/catalog/jockey-classic-colours.webp",
+      "alt": "Jockey trunk colour range in navy, charcoal, heather gray and black",
+      "kind": "product"
+    },
+    {
+      "src": "/catalog/jockey-contrast-colours.webp",
+      "alt": "Jockey trunk colour range in burgundy, beige, red, black, olive and navy",
+      "kind": "product"
+    },
+    {
+      "src": "/catalog/jockey-retail-box.webp",
+      "alt": "Original Jockey USA Originals cotton stretch trunks box front",
+      "kind": "packaging"
+    }
   ],
   "tommy-hilfiger-trunks": [
-    {"src":"/catalog/tommy-heather-gray.webp","alt":"Heather gray Tommy Hilfiger trunk with a black waistband, front view","kind":"product","color":"Heather Gray with Black Waistband"},
-    {"src":"/catalog/tommy-contrast-colours.webp","alt":"Tommy Hilfiger trunks with contrasting blue, red, black and green waistbands","kind":"product"},
-    {"src":"/catalog/tommy-retail-box.webp","alt":"Original Tommy Hilfiger Premium Essentials three-pack box front","kind":"packaging"}
+    {
+      "src": "/catalog/tommy-heather-gray.webp",
+      "alt": "Original Tommy Hilfiger trunk assortment with heather gray in front",
+      "kind": "product"
+    },
+    {
+      "src": "/catalog/tommy-contrast-colours.webp",
+      "alt": "Tommy Hilfiger trunks with contrasting blue, red, black and green waistbands",
+      "kind": "product"
+    },
+    {
+      "src": "/catalog/tommy-retail-box.webp",
+      "alt": "Original Tommy Hilfiger Premium Essentials three-pack box front",
+      "kind": "packaging"
+    }
   ],
   "calvin-klein-trunks": [
-    {"src":"/catalog/calvin-black.webp","alt":"Black Calvin Klein trunk with black waistband, front view","kind":"product","color":"Black with Black Waistband"},
-    {"src":"/catalog/calvin-solid-colours.webp","alt":"Calvin Klein solid trunk colour range in black, taupe, gray, tan and brown","kind":"product"},
-    {"src":"/catalog/calvin-prints.webp","alt":"Calvin Klein trunks in lilac print, olive camo and black-and-white check","kind":"product"},
-    {"src":"/catalog/calvin-solid-retail-box.webp","alt":"Original red Calvin Klein Cotton Stretch three-pack box front","kind":"packaging"},
-    {"src":"/catalog/calvin-print-retail-box.webp","alt":"Original black Calvin Klein Cotton Stretch three-pack box front","kind":"packaging"}
+    {
+      "src": "/catalog/calvin-black.webp",
+      "alt": "Original Calvin Klein trunk assortment in solid colours",
+      "kind": "product"
+    },
+    {
+      "src": "/catalog/calvin-prints.webp",
+      "alt": "Calvin Klein trunks in lilac print, olive camo and black-and-white check",
+      "kind": "product"
+    },
+    {
+      "src": "/catalog/calvin-solid-retail-box.webp",
+      "alt": "Original red Calvin Klein Cotton Stretch three-pack box front",
+      "kind": "packaging"
+    },
+    {
+      "src": "/catalog/calvin-print-retail-box.webp",
+      "alt": "Original black Calvin Klein Cotton Stretch three-pack box front",
+      "kind": "packaging"
+    }
   ]
 }
