@@ -12,13 +12,13 @@ type ProductRow = {
 };
 type VariantRow = {
   id: number; sku: string; color: string; size: string;
-  pack_size: number; price: number; availability: number;
+  pack_size: number; price: number; availability: number; swatch_body: string | null; swatch_band: string | null;
 };
 
 function productView(db: DatabaseSync, product: ProductRow) {
-  const variants = all<VariantRow>(db, `SELECT v.id, v.sku, v.color, v.size, v.pack_size, v.price,
+  const variants = all<VariantRow>(db, `SELECT v.id, v.sku, v.color, v.size, v.pack_size, v.price, ps.swatch_body, ps.swatch_band,
       COALESCE(SUM(CASE WHEN l.active = 1 THEN s.on_hand - s.reserved ELSE 0 END), 0) AS availability
-    FROM variants v LEFT JOIN stock s ON s.variant_id = v.id LEFT JOIN locations l ON l.id = s.location_id
+    FROM variants v LEFT JOIN product_swatches ps ON ps.product_id = v.product_id AND ps.color = v.color LEFT JOIN stock s ON s.variant_id = v.id LEFT JOIN locations l ON l.id = s.location_id
     WHERE v.product_id = ? AND v.active = 1 GROUP BY v.id ORDER BY v.id`, product.id);
   const collections = all<Group>(db, `SELECT c.id, c.slug, c.name, c.description FROM collections c
       JOIN product_collections pc ON pc.collection_id = c.id WHERE c.active = 1 AND pc.product_id = ? ORDER BY c.name`, product.id);
@@ -38,7 +38,7 @@ function productView(db: DatabaseSync, product: ProductRow) {
     featured: Boolean(product.featured), demo: Boolean(product.demo), preview, packOptions,
     variants: variants.map((variant) => ({
       id: variant.id, sku: variant.sku, color: variant.color, size: variant.size,
-      pack: variant.pack_size, packSize: variant.pack_size, price: variant.price, availability: variant.availability,
+      pack: variant.pack_size, packSize: variant.pack_size, price: variant.price, availability: variant.availability, swatchBody: variant.swatch_body, swatchBand: variant.swatch_band,
     })),
   };
 }

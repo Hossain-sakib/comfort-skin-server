@@ -25,8 +25,9 @@ const productInput = categoryInput.extend({
   demo: z.boolean().default(false),
   collectionIds: z.array(id).max(30).default([]),
 })
+const hexSwatch = z.string().trim().regex(/^#[0-9a-f]{6}$/i, 'Use a six-digit hex colour.').nullable().optional()
 const variantInput = z.object({
-  productId: id, sku, color: shortText, size: shortText,
+  productId: id, sku, color: shortText, size: shortText, swatchBody: hexSwatch, swatchBand: hexSwatch,
   packSize: quantity.default(1), price: money, active: z.boolean().default(true),
 })
 const locationInput = z.object({
@@ -172,12 +173,17 @@ export function createBackofficeRouter(db: DatabaseSync) {
   ] as const
   for (const { route, table, schema, read, write } of resourceRoutes) {
     function output(row: Row) {
-      return table === 'products' ? productDetails(db, row) : rowJson(row)
+      if (table === 'products') return productDetails(db, row)
+      if (table === 'variants') {
+        const swatch = db.prepare('SELECT swatch_body, swatch_band FROM product_swatches WHERE product_id = ? AND color = ?').get(Number(row.product_id), String(row.color))
+        return { ...rowJson(row), ...(swatch ? rowJson(swatch) : {}) }
+      }
+      return rowJson(row)
     }
     function save(data: Record<string, unknown>, actorId: number, entityId?: number) {
       return transaction(db, () => {
         const existing = entityId ? record(db, table, entityId) : null
-        const { collectionIds, ...values } = data
+        const { collectionIds, swatchBody, swatchBand, ...values } = data
         if (table === 'products' && entityId && values.active && db.prepare('SELECT 1 FROM catalog_group_members WHERE source_product_id = ?').get(entityId)) {
           throw new HttpError(409, 'This colourway belongs to a grouped product. Publish the grouped product instead.')
         }
@@ -197,6 +203,16 @@ export function createBackofficeRouter(db: DatabaseSync) {
             run(db, 'INSERT INTO product_collections (product_id, collection_id) VALUES (?, ?)', saved, collectionId)
           }
         }
+        if (table === 'variants' && (swatchBody !== undefined || swatchBand !== undefined)) {
+          const variant = record(db, table, saved)
+          const productId = Number(variant.product_id)
+          const color = String(variant.color)
+          const current = db.prepare('SELECT swatch_body, swatch_band FROM product_swatches WHERE product_id = ? AND color = ?').get(productId, color)
+          run(db, `INSERT INTO product_swatches (product_id, color, swatch_body, swatch_band) VALUES (?, ?, ?, ?)
+            ON CONFLICT (product_id, color) DO UPDATE SET swatch_body = excluded.swatch_body, swatch_band = excluded.swatch_band`,
+          productId, color, (swatchBody === undefined ? current?.swatch_body ?? null : swatchBody) as string | null,
+          (swatchBand === undefined ? current?.swatch_band ?? null : swatchBand) as string | null)
+        }
         audit(db, { actorId, action: entityId ? 'update' : 'create', entity: route, entityId: saved, details: data })
         return output(record(db, table, saved))
       })
@@ -211,6 +227,36 @@ export function createBackofficeRouter(db: DatabaseSync) {
     router.post(`/admin/${route}`, write, (req, res) => {
       res.status(201).json(save(schema.parse(req.body), req.user!.id))
     })
+    if (table === 'products' || table === 'variants') {
+      const changes = table === 'variants'
+        ? variantInput.pick({ color: true, size: true, packSize: true, price: true, active: true, swatchBody: true, swatchBand: true })
+        : productInput.pick({ categoryId: true, fabric: true, care: true, sizeGuide: true, active: true })
+      const bulkInput = z.object({ ids: z.array(id).min(1).max(1000), changes: z.record(z.string(), z.unknown()) })
+      router.patch(`/admin/${route}/bulk`, write, (req, res) => {
+        const input = bulkInput.parse(req.body)
+        const data = parsePatch<z.ZodRawShape>(changes, input.changes)
+        const ids = [...new Set(input.ids)]
+        try {
+          transaction(db, () => {
+            for (const entityId of ids) {
+              if (table === 'variants' && data.packSize !== undefined) {
+                const variant = record(db, 'variants', entityId)
+                if (variant.pack_size !== data.packSize && db.prepare(
+                  'SELECT 1 FROM stock WHERE variant_id = ? AND (on_hand > 0 OR reserved > 0) LIMIT 1',
+                ).get(entityId)) throw new HttpError(409, `SKU ${variant.sku}: move its stock out before changing pack size.`)
+              }
+              save(data, req.user!.id, entityId)
+            }
+          })
+        } catch (error) {
+          if (error instanceof Error && error.message.includes('UNIQUE constraint failed')) {
+            throw new HttpError(409, 'This edit would create duplicate colour, size and pack combinations. Refine the selection and try again.')
+          }
+          throw error
+        }
+        res.json({ updated: ids.length })
+      })
+    }
     router.patch(`/admin/${route}/:id`, write, (req, res) => {
       res.json(save(parsePatch<z.ZodRawShape>(schema, req.body), req.user!.id, id.parse(req.params.id)))
     })
