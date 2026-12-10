@@ -16,6 +16,10 @@ const pages: Record<string, { title: string; description: string }> = {
   '/shop': { title: 'Shop Men’s Trunks | Comfort Skin Bangladesh', description: 'Browse export-quality men’s trunks. Filter by brand, colour and pack size.' },
   '/size-guide': { title: 'Men’s Trunk Size Guide | Comfort Skin', description: 'Measure your waist and find the right fit for your Comfort Skin order.' },
   '/wholesale': { title: 'Wholesale Men’s Trunks | Comfort Skin Bangladesh', description: 'Apply for trade pricing and request quotes on men’s trunks by size and SKU.' },
+  '/privacy': { title: 'Privacy Policy | Comfort Skin', description: 'How Comfort Skin uses account, order and delivery information.' },
+  '/returns': { title: 'Returns and Exchanges | Comfort Skin', description: 'Contact Comfort Skin about damaged, incorrect or returnable orders.' },
+  '/shipping': { title: 'Shipping and Delivery | Comfort Skin', description: 'Delivery and order tracking in Bangladesh.' },
+  '/terms': { title: 'Terms of Sale | Comfort Skin', description: 'Comfort Skin order, pricing and delivery terms.' },
   '/help': { title: 'Delivery and Returns | Comfort Skin', description: 'Get help with delivery in Bangladesh, order tracking, returns and exchanges.' },
 };
 const privatePaths = ['/admin', '/account', '/cart', '/checkout', '/orders', '/track', '/wholesale/portal', '/api'];

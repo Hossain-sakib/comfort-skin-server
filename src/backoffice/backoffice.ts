@@ -414,7 +414,7 @@ export function createBackofficeRouter(db: DatabaseSync) {
     res.json({ ...rowJson(customer), recentOrders: orders })
   })
   router.get('/admin/users', administrator, (_req, res) => {
-    res.json(db.prepare('SELECT id, email, name, role, active, created_at FROM users ORDER BY id').all().map(rowJson))
+    res.json(db.prepare('SELECT id, email, phone, name, role, active, created_at FROM users ORDER BY id DESC').all().map(rowJson))
   })
   router.post('/admin/users', administrator, (req, res) => {
     const input = staffInput.parse(req.body)

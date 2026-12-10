@@ -64,6 +64,18 @@ export function findGroupedSlug(db: DatabaseSync, slug: string) {
 
 export function createCatalogRouter(db: DatabaseSync, includeDemoProducts: boolean) {
   const router = Router();
+  router.get('/store-contact', (_req, res) => {
+    const facebook = process.env.STORE_FACEBOOK_URL?.trim();
+    let facebookUrl: string | undefined;
+    if (facebook) {
+      try {
+        const url = new URL(facebook);
+        if (url.protocol === 'https:' && ['facebook.com', 'www.facebook.com', 'm.facebook.com', 'm.me'].includes(url.hostname)
+          && !url.username && !url.password && url.pathname !== '/') facebookUrl = url.href;
+      } catch { /* An invalid contact link is unavailable. */ }
+    }
+    res.json({ facebookUrl });
+  });
   router.get('/products', (req, res) => {
     const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase().slice(0, 100) : '';
     const products = all<ProductRow>(db, publicProductQuery(includeDemoProducts) + ' ORDER BY p.featured DESC, p.id').map((row) => productView(db, row));
