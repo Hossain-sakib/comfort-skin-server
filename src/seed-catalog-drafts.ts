@@ -240,87 +240,60 @@ export function groupCatalogTrunks(db: DatabaseSync, releaseGallery: LaunchGalle
   });
 }
 
-const waistbandGroups = [
-  ['jockey', [
-    ['classic', 'Classic Logo Waistband', ['navy-tonal','burgundy-plum','light-beige-silver','bright-red-silver','near-black-gray-logo','olive-mauve','navy-silver']],
-    ['outline', 'Outline Logo Waistband', ['light-gray-outline','charcoal-green-outline']],
-    ['stripe', 'Fine Stripe Waistband', ['light-gray-blue-stripe']],
-    ['bold', 'Bold Logo Waistband', ['black-bright-blue']],
-  ]],
-  ['tommy-hilfiger', [
-    ['flag', 'Flag Logo Waistband', ['charcoal-red','navy-bright-red','heather-gray-black','near-black-forest-green']],
-    ['striped', 'Striped Logo Waistband', ['navy-royal-blue','sand-navy']],
-  ]],
-  ['calvin-klein', [
-    ['signature', 'Signature Logo Waistband', ['black-black','taupe-black','light-gray-dusty-pink','tan-tan','chocolate-silver-white','charcoal-peach']],
-    ['printed', 'Bold Logo Prints', ['olive-camouflage-silver','black-white-check-silver']],
-    ['small-logo', 'Small Logo Waistband', ['lilac-spots-cream']],
-  ]],
-] as const;
-
-/** Release upgrade. Retains SKU IDs and leaves staff edits alone on repeat runs. */
-export function splitCatalogByWaistband(db: DatabaseSync) {
+/** Returns previously split waistband listings to their original brand listing. */
+export function consolidateBrandCatalog(db: DatabaseSync, releaseGallery: LaunchGallery = {}) {
   return transaction(db, () => {
-    let count = 0;
-    for (const [brandSlug, groups] of waistbandGroups) {
-      const brand = brands.find((item) => item.slug === brandSlug)!;
-      const family = brandSlug + '-trunks';
+    let combined = 0;
+    for (const brand of brands) {
+      const family = brand.slug + '-trunks';
       const parent = importedId(db, 'product', family);
-      if (!parent || one(db, "SELECT 1 FROM audit_log WHERE action = 'split_waistband_catalog' AND entity = 'product' AND entity_id = ?", String(parent))) continue;
-      const row = one<{ id: number; slug: string; images: string }>(db, 'SELECT id, slug, images FROM products WHERE id = ?', parent);
-      if (!row) continue;
-      const originalPhotos = JSON.parse(row.images) as (Image | string)[];
-      const parentColors = all<{ color: string }>(db, 'SELECT DISTINCT color FROM variants WHERE product_id = ?', parent).map((item) => item.color);
-      for (const [index, [group, title, appearances]] of groups.entries()) {
-        const origins = new Set<number>();
-        const knownColors = new Set<string>();
-        for (const appearance of appearances) {
-          const origin = importedId(db, 'product', family + '-' + appearance);
-          if (origin) origins.add(origin);
-          const color = brand.appearances.find(([key]) => key === appearance)?.[1];
-          if (color) knownColors.add(color);
-        }
-        const variants = all<{ id: number; color: string; source_product_id: number | null }>(db, `
-          SELECT v.id, v.color, vs.source_product_id FROM variants v LEFT JOIN variant_catalog_sources vs ON vs.variant_id = v.id
-          WHERE v.product_id = ?`, parent).filter((variant) =>
-          variant.source_product_id ? origins.has(variant.source_product_id) : knownColors.has(variant.color));
-        if (!variants.length) continue;
-        const colors = new Set([...knownColors, ...variants.map((variant) => variant.color)]);
-        if (!index) for (const color of parentColors) {
-          if (!brand.appearances.some(([, known]) => known === color)) colors.add(color);
-        }
-        const photos = originalPhotos.filter((entry) => {
-          if (typeof entry === 'string') return index === 0;
-          if (entry.kind === 'packaging') {
-            if (brandSlug !== 'calvin-klein') return true;
-            const src = entry.src ?? entry.url ?? '';
-            return !src.includes('calvin-') || (group === 'signature' ? !src.includes('print-retail') : !src.includes('solid-retail'));
-          }
-          if (entry.color) return colors.has(entry.color);
-          if (entry.colors?.length) return entry.colors.every((color) => colors.has(color));
-          return index === 0;
-        }).sort((a, b) => Number(typeof b !== 'string' && Boolean(b.color)) - Number(typeof a !== 'string' && Boolean(a.color)));
-        const name = `${brand.name} Men’s Trunks · ${title}`;
-        const target: number = index === 0 ? parent : Number(run(db, `INSERT INTO products
-          (category_id, slug, name, description, product_type, active, featured, fabric, care, size_guide, images)
-          SELECT category_id, ?, ?, description, product_type, active, 0, fabric, care, size_guide, ?
-          FROM products WHERE id = ?`, `${row.slug}-${group}`, name, JSON.stringify(photos), parent).lastInsertRowid);
-        if (target === parent) {
-          run(db, 'UPDATE products SET name = ?, images = ? WHERE id = ?', name, JSON.stringify(photos), parent);
-        } else {
-          run(db, 'INSERT INTO product_collections SELECT ?, collection_id FROM product_collections WHERE product_id = ?', target, parent);
-          run(db, 'INSERT INTO discount_products SELECT discount_id, ? FROM discount_products WHERE product_id = ?', target, parent);
-          for (const variant of variants) run(db, 'UPDATE variants SET product_id = ? WHERE id = ?', target, variant.id);
-          for (const origin of origins) run(db, 'UPDATE catalog_group_members SET target_product_id = ? WHERE source_product_id = ?', target, origin);
-          for (const color of colors) {
-            run(db, 'INSERT OR IGNORE INTO product_swatches SELECT ?, color, swatch_body, swatch_band FROM product_swatches WHERE product_id = ? AND color = ?', target, parent, color);
-          }
-        }
-        count += 1;
+      if (!parent || !one(db, "SELECT 1 FROM audit_log WHERE action = 'split_waistband_catalog' AND entity = 'product' AND entity_id = ?", String(parent))) continue;
+      if (one(db, "SELECT 1 FROM audit_log WHERE action = 'consolidate_brand_catalog' AND entity = 'product' AND entity_id = ?", String(parent))) continue;
+      const original = one<{ images: string; active: number }>(db, 'SELECT images, active FROM products WHERE id = ?', parent);
+      if (!original) continue;
+      const children = new Set<number>();
+      for (const [appearance] of brand.appearances) {
+        const source = importedId(db, 'product', family + '-' + appearance);
+        if (!source) continue;
+        const target = one<{ target: number }>(db, 'SELECT target_product_id AS target FROM catalog_group_members WHERE source_product_id = ?', source)?.target;
+        if (target && target !== parent) children.add(target);
       }
-      audit(db, { action: 'split_waistband_catalog', entity: 'product', entityId: parent });
+      if (!children.size) continue;
+      const gallery = JSON.parse(original.images) as (Image | string)[];
+      const imageKey = (entry: Image | string) => typeof entry === 'string' ? entry : entry.src ?? entry.url;
+      const seen = new Set(gallery.map(imageKey));
+      function addImage(entry: Image | string) {
+        const src = imageKey(entry);
+        if (!src || seen.has(src)) return;
+        seen.add(src);
+        gallery.push(entry);
+      }
+      let live = original.active;
+      for (const child of children) {
+        const row = one<{ images: string; active: number }>(db, 'SELECT images, active FROM products WHERE id = ?', child);
+        if (!row) continue;
+        (JSON.parse(row.images) as (Image | string)[]).forEach(addImage);
+        const first = one<{ color: string }>(db, 'SELECT color FROM variants WHERE product_id = ? ORDER BY active DESC, id LIMIT 1', child);
+        run(db, 'INSERT OR IGNORE INTO catalog_variant_product_history SELECT id, ? FROM variants WHERE product_id = ?', child, child);
+        run(db, 'INSERT OR IGNORE INTO product_swatches SELECT ?, color, swatch_body, swatch_band FROM product_swatches WHERE product_id = ?', parent, child);
+        if (!row.active) run(db, 'UPDATE variants SET active = 0 WHERE product_id = ?', child);
+        if (!live && row.active) {
+          run(db, 'UPDATE variants SET active = 0 WHERE product_id = ?', parent);
+          live = 1;
+        }
+        run(db, 'UPDATE variants SET product_id = ? WHERE product_id = ?', parent, child);
+        run(db, 'UPDATE catalog_group_members SET target_product_id = ? WHERE target_product_id = ?', parent, child);
+        run(db, 'INSERT OR IGNORE INTO catalog_group_members (source_product_id, target_product_id, appearance) VALUES (?, ?, ?)', child, parent, first?.color ?? '');
+        run(db, 'UPDATE products SET active = 0 WHERE id = ?', child);
+        combined += 1;
+      }
+      for (const photo of releaseGallery[family] ?? []) {
+        if (photo.colors?.length) addImage(photo);
+      }
+      run(db, 'UPDATE products SET name = ?, images = ?, active = ? WHERE id = ?', `${brand.name} Men’s Trunks`, JSON.stringify(gallery), live, parent);
+      audit(db, { action: 'consolidate_brand_catalog', entity: 'product', entityId: parent, details: { retired: [...children] } });
     }
-    return count;
+    return combined;
   });
 }
 
@@ -361,8 +334,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (publishGrouped) {
       const gallery = existsSync('catalog-media.json') ? JSON.parse(readFileSync('catalog-media.json', 'utf8')) as LaunchGallery : {};
       const result = groupCatalogTrunks(db, gallery);
-      const designs = splitCatalogByWaistband(db);
-      if (designs) console.log(`Prepared ${designs} listings by waistband design.`);
+      const retired = consolidateBrandCatalog(db, gallery);
+      if (retired) console.log(`Combined ${retired} waistband listings under their brands.`);
       console.log(`Grouped ${result.grouped} colourways, published ${result.published} trunk designs, and allocated ${result.allocated} colour and pack combinations across S–XXL.`);
     } else if (publish) {
       const { created, published } = publishCatalogPreview(db);
