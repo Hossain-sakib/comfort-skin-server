@@ -1,3 +1,4 @@
+import { generateVariants, generationInput } from './variant-generator.ts'
 import { Router } from 'express'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { z } from 'zod'
@@ -155,6 +156,10 @@ export function createBackofficeRouter(db: DatabaseSync) {
   const orderReaders = requireRoles('admin', 'orders', 'finance')
   const administrator = requireRoles('admin')
   const staff = requireRoles('admin', 'inventory', 'orders', 'finance', 'marketing')
+
+  router.post('/admin/products/:id/variants/generate', inventoryStaff, (req, res) => {
+    res.json(generateVariants(db, id.parse(req.params.id), req.user!.id, generationInput.parse(req.body)))
+  })
 
   router.post('/admin/products/import-photographed-drafts', inventoryStaff, (req, res) => {
     const created = seedCatalogDrafts(db, req.user!.id)

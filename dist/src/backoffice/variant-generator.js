@@ -1,0 +1,51 @@
+import { z } from 'zod';
+import { changeStock } from "../commerce/stock.js";
+import { audit, HttpError, run, transaction } from "../db.js";
+import { id, money, record, shortText } from "./backoffice-utils.js";
+export const generationInput = z.object({
+    colours: z.array(shortText).min(1).max(30),
+    sizes: z.array(z.enum(['S', 'M', 'L', 'XL', 'XXL'])).min(1).max(12),
+    packs: z.array(z.object({ packSize: z.union([z.literal(1), z.literal(3)]), price: money, quantity: z.number().int().min(0).max(10000) })).min(1).max(2),
+    locationId: id.optional(),
+}).superRefine(({ colours, sizes, packs, locationId }, ctx) => {
+    if (colours.length * sizes.length * packs.length > 300)
+        ctx.addIssue({ code: 'custom', message: 'Generate up to 300 variants at a time.' });
+    if (new Set(packs.map(pack => pack.packSize)).size !== packs.length)
+        ctx.addIssue({ code: 'custom', message: 'Select each pack type once.' });
+    if (packs.some(pack => pack.quantity > 0) && !locationId)
+        ctx.addIssue({ code: 'custom', message: 'Choose a stock location.' });
+});
+export function generateVariants(db, productId, actorId, input) {
+    return transaction(db, () => {
+        record(db, 'products', productId);
+        if (db.prepare('SELECT 1 FROM catalog_group_members WHERE source_product_id = ?').get(productId)) {
+            throw new HttpError(409, 'Add variants on the grouped product.');
+        }
+        if (input.locationId && !db.prepare('SELECT 1 FROM locations WHERE id = ? AND active = 1').get(input.locationId)) {
+            throw new HttpError(409, 'Choose an active stock location.');
+        }
+        const existing = db.prepare('SELECT 1 FROM variants WHERE product_id = ? AND color = ? COLLATE NOCASE AND size = ? COLLATE NOCASE AND pack_size = ?');
+        const skuTaken = db.prepare('SELECT 1 FROM variants WHERE sku = ?');
+        let serial = 1;
+        let created = 0;
+        let skipped = 0;
+        for (const colour of input.colours)
+            for (const size of input.sizes)
+                for (const pack of input.packs) {
+                    if (existing.get(productId, colour, size, pack.packSize)) {
+                        skipped++;
+                        continue;
+                    }
+                    let sku = `CS-P${productId}-V${serial++}`;
+                    while (skuTaken.get(sku))
+                        sku = `CS-P${productId}-V${serial++}`;
+                    const variantId = Number(run(db, 'INSERT INTO variants (product_id, sku, color, size, pack_size, price, active) VALUES (?, ?, ?, ?, ?, ?, 1)', productId, sku, colour, size, pack.packSize, pack.price).lastInsertRowid);
+                    if (pack.quantity && input.locationId)
+                        changeStock(db, { variantId, locationId: input.locationId, onHandDelta: pack.quantity, reservedDelta: 0, reason: 'opening_stock', actorId });
+                    created++;
+                }
+        if (created)
+            audit(db, { actorId, action: 'generate_variants', entity: 'product', entityId: productId, details: { created, skipped } });
+        return { created, skipped };
+    });
+}

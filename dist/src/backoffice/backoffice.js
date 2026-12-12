@@ -1,3 +1,4 @@
+import { generateVariants, generationInput } from "./variant-generator.js";
 import { Router } from 'express';
 import { z } from 'zod';
 import { hashPassword, requireRoles } from "../auth/auth.js";
@@ -149,6 +150,9 @@ export function createBackofficeRouter(db) {
     const orderReaders = requireRoles('admin', 'orders', 'finance');
     const administrator = requireRoles('admin');
     const staff = requireRoles('admin', 'inventory', 'orders', 'finance', 'marketing');
+    router.post('/admin/products/:id/variants/generate', inventoryStaff, (req, res) => {
+        res.json(generateVariants(db, id.parse(req.params.id), req.user.id, generationInput.parse(req.body)));
+    });
     router.post('/admin/products/import-photographed-drafts', inventoryStaff, (req, res) => {
         const created = seedCatalogDrafts(db, req.user.id);
         res.json({ created });
