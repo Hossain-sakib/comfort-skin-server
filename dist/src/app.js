@@ -1,5 +1,6 @@
 import express from 'express';
 import { ZodError } from 'zod';
+import { createMetaRouter } from "./marketing/meta.js";
 import { createAuthRouter, sessionMiddleware } from "./auth/auth.js";
 import { createCatalogRouter } from "./catalog/catalog.js";
 import { createStorefrontRouter } from "./catalog/storefront.js";
@@ -17,6 +18,10 @@ const handleError = (error, _req, res, next) => {
         const first = error.issues[0];
         const field = first?.path.join('.');
         res.status(400).json({ error: first && field ? `${field}: ${first.message}` : first?.message ?? 'Enter valid request details.' });
+        return;
+    }
+    if (error instanceof URIError) {
+        res.status(400).json({ error: 'This URL contains invalid encoding.' });
         return;
     }
     if (error instanceof HttpError) {
@@ -44,6 +49,8 @@ export function createApp(db, config, extensions = [], delivery = { mailer: crea
     app.use((_req, res, next) => {
         res.set('X-Content-Type-Options', 'nosniff');
         res.set('Referrer-Policy', 'no-referrer');
+        res.set('X-Frame-Options', 'DENY');
+        res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
         next();
     });
     app.use('/api', (req, res, next) => {
@@ -73,7 +80,7 @@ export function createApp(db, config, extensions = [], delivery = { mailer: crea
         db.prepare('SELECT 1').get();
         res.json({ status: 'ok', currency: 'BDT' });
     });
-    app.use('/api', createAuthRouter(db, config), contact.router, createCatalogRouter(db, config.environment !== 'production'), createCommerceRouter(db, config, contact.methods), ...extensions);
+    app.use('/api', createAuthRouter(db, config), createMetaRouter(db), contact.router, createCatalogRouter(db, config.environment !== 'production'), createCommerceRouter(db, config, contact.methods), ...extensions);
     app.use('/api', notFound);
     const storefrontDir = config.storefrontDir;
     if (storefrontDir) {
