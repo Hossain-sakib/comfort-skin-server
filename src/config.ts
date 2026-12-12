@@ -19,6 +19,7 @@ const environment = z.object({
   RESERVATION_MINUTES: z.coerce.number().int().min(1).max(1440).default(120),
   SHIPPING_FEE_MINOR: z.coerce.number().int().min(0).max(1_000_000).default(8000),
   CONTACT_VERIFICATION_REQUIRED: z.enum(['true', 'false']).optional(),
+  META_CREDENTIALS_SECRET: z.string().min(32).optional(),
   CONTACT_OTP_SECRET: z.string().min(32).optional(),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
 });
@@ -35,6 +36,7 @@ export function getConfig(env = process.env) {
     reservationMinutes: parsed.RESERVATION_MINUTES,
     shippingFee: parsed.SHIPPING_FEE_MINOR,
     contactVerificationRequired: parsed.NODE_ENV === 'production' || parsed.CONTACT_VERIFICATION_REQUIRED === 'true',
+    metaCredentialsSecret: parsed.META_CREDENTIALS_SECRET,
     contactOtpSecret: parsed.CONTACT_OTP_SECRET,
     environment: parsed.NODE_ENV,
   };

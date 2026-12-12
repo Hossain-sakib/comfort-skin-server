@@ -81,7 +81,7 @@ export function createApp(db: DatabaseSync, config: Config, extensions: Router[]
     db.prepare('SELECT 1').get();
     res.json({ status: 'ok', currency: 'BDT' });
   });
-  app.use('/api', createAuthRouter(db, config), createMetaRouter(db), contact.router, createCatalogRouter(db, config.environment !== 'production'), createCommerceRouter(db, config, contact.methods), ...extensions);
+  app.use('/api', createAuthRouter(db, config), createMetaRouter(db, config.metaCredentialsSecret ?? config.contactOtpSecret), contact.router, createCatalogRouter(db, config.environment !== 'production'), createCommerceRouter(db, config, contact.methods), ...extensions);
   app.use('/api', notFound);
 
   const storefrontDir = config.storefrontDir;

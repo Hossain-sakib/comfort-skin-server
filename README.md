@@ -115,3 +115,7 @@ npm run build
 ```
 
 The API acceptance suite creates and cleans up an isolated database. It covers guest orders, order tracking, stock reservation and concurrency, COD reconciliation, returns, receiving, wholesale price restrictions and minimums, banner scheduling and expiry, discount validation, and CSV export.
+
+### Meta Conversions API
+
+The owner can save the dataset ID and access token in **Dashboard → Meta marketing**. Tokens are encrypted using `META_CREDENTIALS_SECRET` (at least 32 characters), with the existing `CONTACT_OTP_SECRET` as a fallback. Keep the selected secret stable. After changing it, re-enter the access token. Use a code from Meta Events Manager’s **Test events** page to send a synthetic connection event.
