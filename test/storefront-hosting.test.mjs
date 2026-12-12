@@ -26,7 +26,11 @@ test('production renders catalog metadata and a sitemap for published pages', as
     await once(server, 'listening');
     const origin = `http://127.0.0.1:${server.address().port}`;
     const request = (path) => fetch(origin + path, { headers: { Accept: 'text/html' }, signal: AbortSignal.timeout(5_000) });
-    const shop = await (await request('/shop?pack=3')).text();
+    const shopResponse = await request('/shop?pack=3');
+    assert.match(shopResponse.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+    assert.equal(shopResponse.headers.get('strict-transport-security'), 'max-age=31536000');
+    assert.equal(shopResponse.headers.get('x-content-type-options'), 'nosniff');
+    const shop = await shopResponse.text();
     assert.match(shop, /<link rel="canonical" href="https:\/\/comfortskinbd.com\/shop">/);
     const slug = 'jockey-trunks-navy-tonal';
     const product = await (await request(`/products/${slug}`)).text();

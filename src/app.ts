@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import express from 'express';
 import type { ErrorRequestHandler, RequestHandler, Router } from 'express';
 import { ZodError } from 'zod';
+import { securityHeaders } from './http/security.ts';
 import { createMetaRouter } from './marketing/meta.ts';
 import { createAuthRouter, sessionMiddleware } from './auth/auth.ts';
 import { createCatalogRouter } from './catalog/catalog.ts';
@@ -46,16 +47,13 @@ export function createApp(db: DatabaseSync, config: Config, extensions: Router[]
   const app = express();
   const contact = createContactAuth(db, config, delivery);
   app.disable('x-powered-by');
-  app.use((_req, res, next) => {
-    res.set('X-Content-Type-Options', 'nosniff');
-    res.set('Referrer-Policy', 'no-referrer');
-    res.set('X-Frame-Options', 'DENY');
-    res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    next();
-  });
+  app.use(securityHeaders(config));
 
   app.use('/api', (req, res, next) => {
     const origin = req.get('Origin');
+    if (!origin && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.get('Sec-Fetch-Site') === 'cross-site') {
+      return next(new HttpError(403, 'This origin is not allowed.'));
+    }
     if (origin) {
       const localOrigins = [`https://${req.get('Host')}`, `http://${req.get('Host')}`];
       if (!config.allowedOrigins.has(origin) && !localOrigins.includes(origin)) {
@@ -71,7 +69,7 @@ export function createApp(db: DatabaseSync, config: Config, extensions: Router[]
         return;
       }
     }
-    if (req.method !== 'GET' || req.path.startsWith('/auth') || req.path.startsWith('/orders') || req.path.startsWith('/admin')) {
+    if (req.method !== 'GET' || req.path.startsWith('/auth') || req.path.startsWith('/orders') || req.path.startsWith('/wholesale') || req.path.startsWith('/admin')) {
       res.set('Cache-Control', 'no-store');
     }
     next();
