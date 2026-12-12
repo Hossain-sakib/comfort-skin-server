@@ -16,9 +16,13 @@ fi
 
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
-curl -fsSL "https://codeload.github.com/Hossain-sakib/comfort-skin-server/tar.gz/$release" -o "$stage/release.tar.gz"
+archive=${2:-}
+if [[ -z $archive ]]; then
+  archive=$stage/release.tar.gz
+  curl -fsSL "https://api.github.com/repos/Hossain-sakib/comfort-skin-server/tarball/$release" -o "$archive"
+fi
 mkdir "$stage/release"
-tar -xzf "$stage/release.tar.gz" -C "$stage/release" --strip-components=1
+tar -xzf "$archive" -C "$stage/release" --strip-components=1
 build=$stage/release
 test -f "$build/dist/src/server.js"
 test -f "$build/storefront/index.html"
