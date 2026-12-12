@@ -1,0 +1,80 @@
+import { Router } from 'express';
+import { all, HttpError, one } from "../db.js";
+import { catalogPreviewAction } from "../seed-catalog-drafts.js";
+function productView(db, product) {
+    const variants = all(db, `SELECT v.id, v.sku, v.color, v.size, v.pack_size, v.price, ps.swatch_body, ps.swatch_band,
+      COALESCE(SUM(CASE WHEN l.active = 1 THEN s.on_hand - s.reserved ELSE 0 END), 0) AS availability
+    FROM variants v LEFT JOIN product_swatches ps ON ps.product_id = v.product_id AND ps.color = v.color LEFT JOIN stock s ON s.variant_id = v.id LEFT JOIN locations l ON l.id = s.location_id
+    WHERE v.product_id = ? AND v.active = 1 GROUP BY v.id ORDER BY v.id`, product.id);
+    const collections = all(db, `SELECT c.id, c.slug, c.name, c.description FROM collections c
+      JOIN product_collections pc ON pc.collection_id = c.id WHERE c.active = 1 AND pc.product_id = ? ORDER BY c.name`, product.id);
+    const images = JSON.parse(product.images).map((entry) => {
+        const src = typeof entry === 'string' ? entry : entry.src ?? entry.url ?? '';
+        return { src, url: src, alt: typeof entry === 'string' ? product.name : entry.alt || product.name,
+            ...(typeof entry === 'string' ? {} : { kind: entry.kind, color: entry.color, colors: entry.colors }) };
+    }).filter((entry) => entry.src);
+    const preview = Boolean(product.preview && variants.length === 0);
+    const packOptions = preview ? all(db, `SELECT pack_size AS pack, MIN(price) AS price FROM variants
+    WHERE product_id = ? GROUP BY pack_size ORDER BY pack_size`, product.id) : [];
+    return {
+        id: product.id, slug: product.slug, name: product.name, description: product.description,
+        category: { id: product.category_id, name: product.category_name, slug: product.category_slug },
+        type: product.product_type, productType: product.product_type, collections, images,
+        material: product.fabric, fabric: product.fabric, care: product.care, sizeGuide: product.size_guide,
+        featured: Boolean(product.featured), demo: Boolean(product.demo), preview, packOptions,
+        variants: variants.map((variant) => ({
+            id: variant.id, sku: variant.sku, color: variant.color, size: variant.size,
+            pack: variant.pack_size, packSize: variant.pack_size, price: variant.price, availability: variant.availability, swatchBody: variant.swatch_body, swatchBand: variant.swatch_band,
+        })),
+    };
+}
+export function publicProductQuery(includeDemoProducts) {
+    return `SELECT p.*, c.name AS category_name, c.slug AS category_slug,
+      EXISTS (SELECT 1 FROM audit_log a WHERE a.entity = 'product' AND a.entity_id = CAST(p.id AS TEXT)
+        AND a.action = '${catalogPreviewAction}') AS preview
+    FROM products p JOIN categories c ON c.id = p.category_id WHERE p.active = 1 AND c.active = 1` +
+        (includeDemoProducts ? '' : ' AND p.demo = 0 AND (preview = 1 OR EXISTS (SELECT 1 FROM variants v WHERE v.product_id = p.id AND v.active = 1))');
+}
+export function findPublicProduct(db, slug, includeDemoProducts) {
+    const row = one(db, publicProductQuery(includeDemoProducts) + ' AND p.slug = ?', slug);
+    return row ? productView(db, row) : undefined;
+}
+export function findGroupedSlug(db, slug) {
+    return one(db, `SELECT target.slug, m.appearance FROM catalog_group_members m
+    JOIN products source ON source.id = m.source_product_id JOIN products target ON target.id = m.target_product_id
+    JOIN categories c ON c.id = target.category_id WHERE source.slug = ? AND target.active = 1 AND target.demo = 0 AND c.active = 1`, slug);
+}
+export function createCatalogRouter(db, includeDemoProducts) {
+    const router = Router();
+    router.get('/store-contact', (_req, res) => {
+        const facebook = process.env.STORE_FACEBOOK_URL?.trim();
+        let facebookUrl;
+        if (facebook) {
+            try {
+                const url = new URL(facebook);
+                if (url.protocol === 'https:' && ['facebook.com', 'www.facebook.com', 'm.facebook.com', 'm.me'].includes(url.hostname)
+                    && !url.username && !url.password && url.pathname !== '/')
+                    facebookUrl = url.href;
+            }
+            catch { /* An invalid contact link is unavailable. */ }
+        }
+        res.json({ facebookUrl });
+    });
+    router.get('/products', (req, res) => {
+        const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase().slice(0, 100) : '';
+        const products = all(db, publicProductQuery(includeDemoProducts) + ' ORDER BY p.featured DESC, p.id').map((row) => productView(db, row));
+        res.json(query ? products.filter((product) => [product.name, product.description, product.type, product.category.name,
+            ...product.collections.map((collection) => collection.name), ...product.variants.flatMap((variant) => [variant.color, variant.sku])]
+            .some((value) => value.toLowerCase().includes(query))).slice(0, 8) : products);
+    });
+    router.get('/products/:slug', (req, res) => {
+        const grouped = findGroupedSlug(db, req.params.slug);
+        const product = findPublicProduct(db, grouped?.slug ?? req.params.slug, includeDemoProducts);
+        if (!product)
+            throw new HttpError(404, 'Product was not found.');
+        res.json(product);
+    });
+    router.get('/categories', (_req, res) => res.json(all(db, 'SELECT id, slug, name, description FROM categories WHERE active = 1 ORDER BY name')));
+    router.get('/collections', (_req, res) => res.json(all(db, 'SELECT id, slug, name, description FROM collections WHERE active = 1 ORDER BY name')));
+    return router;
+}
