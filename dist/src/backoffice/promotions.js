@@ -117,7 +117,7 @@ export function createPromotionRouter(db, uploadDir = process.env.UPLOAD_DIR ?? 
     const marketing = requireRoles('admin', 'marketing');
     const mediaStaff = requireRoles('admin', 'inventory', 'marketing');
     const uploads = resolve(uploadDir);
-    const mediaData = (row) => ({ ...rowJson(row), src: `/api/media/uploads/${String(row.filename)}` });
+    const mediaData = (row) => ({ ...rowJson(row), src: String(row.filename).startsWith('catalog/') ? `/${String(row.filename)}` : `/api/media/uploads/${String(row.filename)}` });
     const getBanner = (bannerId) => banner(record(db, 'banners', bannerId));
     router.get('/banners', (req, res) => {
         const filters = z.object({ placement: z.enum(placements).optional(), collectionId: id.optional() }).parse(req.query);

@@ -103,6 +103,17 @@ export function createAuthRouter(db, config) {
         return `${ip}/${email}`;
     }
     router.get('/auth/me', (req, res) => res.json({ user: req.user ?? null }));
+    router.patch('/auth/me', requireRoles(), (req, res) => {
+        const { name } = z.object({ name: z.string().trim().min(2).max(100).refine(value => !/\p{Cc}/u.test(value), 'Use a single line for your name.') }).parse(req.body);
+        const user = req.user;
+        if (name !== user.name) {
+            transaction(db, () => {
+                run(db, 'UPDATE users SET name = ? WHERE id = ?', name, user.id);
+                audit(db, { actorId: user.id, action: 'update_profile', entity: 'user', entityId: user.id });
+            });
+        }
+        res.json({ user: { ...user, name } });
+    });
     router.post('/auth/register', async (req, res) => {
         if (config.contactVerificationRequired)
             throw new HttpError(403, 'Verify your email or mobile number to create an account.');

@@ -227,10 +227,16 @@ export function createBackofficeRouter(db: DatabaseSync) {
     router.post(`/admin/${route}`, write, (req, res) => {
       res.status(201).json(save(schema.parse(req.body), req.user!.id))
     })
-    if (table === 'products' || table === 'variants') {
-      const changes = table === 'variants'
-        ? variantInput.pick({ color: true, size: true, packSize: true, price: true, active: true, swatchBody: true, swatchBand: true })
-        : productInput.pick({ categoryId: true, fabric: true, care: true, sizeGuide: true, active: true })
+    {
+      const bulkSchemas = {
+        products: productInput.pick({ categoryId: true, productType: true, fabric: true, care: true, sizeGuide: true, active: true }),
+        variants: variantInput.pick({ color: true, size: true, packSize: true, price: true, active: true, swatchBody: true, swatchBand: true }),
+        categories: categoryInput.pick({ description: true, active: true }),
+        collections: categoryInput.pick({ description: true, active: true }),
+        locations: locationInput.pick({ lowStockThreshold: true, active: true }),
+        suppliers: supplierInput.pick({ contactName: true, email: true, phone: true, notes: true, active: true }),
+      };
+      const changes = bulkSchemas[table];
       const bulkInput = z.object({ ids: z.array(id).min(1).max(1000), changes: z.record(z.string(), z.unknown()) })
       router.patch(`/admin/${route}/bulk`, write, (req, res) => {
         const input = bulkInput.parse(req.body)
@@ -250,7 +256,7 @@ export function createBackofficeRouter(db: DatabaseSync) {
           })
         } catch (error) {
           if (error instanceof Error && error.message.includes('UNIQUE constraint failed')) {
-            throw new HttpError(409, 'This edit would create duplicate colour, size and pack combinations. Refine the selection and try again.')
+            throw new HttpError(409, table === 'variants' ? 'This edit would create duplicate colour, size and pack combinations. Refine the selection and try again.' : 'This edit conflicts with an existing record.')
           }
           throw error
         }

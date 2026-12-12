@@ -1,3 +1,4 @@
+import { storeCatalogMedia } from "./catalog/media-storage.js";
 import { createApp } from "./app.js";
 import { createBackofficeRouter } from "./backoffice/backoffice.js";
 import { getConfig } from "./config.js";
@@ -9,10 +10,11 @@ import { createWholesaleRouter } from "./commerce/wholesale.js";
 const config = getConfig();
 const db = openDatabase(config.databasePath);
 migrate(db);
+storeCatalogMedia(db, config.uploadDir, config.storefrontDir);
 expireReservations(db);
 const app = createApp(db, config, [
     createBackofficeRouter(db),
-    createPromotionRouter(db),
+    createPromotionRouter(db, config.uploadDir),
     createWholesaleRouter(db, config),
     createSalesAnalyticsRouter(db),
 ]);

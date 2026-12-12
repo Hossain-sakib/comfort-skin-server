@@ -128,7 +128,7 @@ export function createPromotionRouter(db: DatabaseSync, uploadDir = process.env.
   const marketing = requireRoles('admin', 'marketing')
   const mediaStaff = requireRoles('admin', 'inventory', 'marketing')
   const uploads = resolve(uploadDir)
-  const mediaData = (row: Row) => ({ ...rowJson(row), src: `/api/media/uploads/${String(row.filename)}` })
+  const mediaData = (row: Row) => ({ ...rowJson(row), src: String(row.filename).startsWith('catalog/') ? `/${String(row.filename)}` : `/api/media/uploads/${String(row.filename)}` })
   const getBanner = (bannerId: number) => banner(record(db, 'banners', bannerId))
 
   router.get('/banners', (req, res) => {

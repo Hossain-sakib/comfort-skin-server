@@ -1,4 +1,4 @@
-import { isAbsolute, resolve } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
 
 const listenTarget = z.preprocess((value) => {
@@ -13,6 +13,7 @@ const environment = z.object({
   HOST: z.string().default('127.0.0.1'),
   PORT: listenTarget.default(4000),
   DATABASE_PATH: z.string().default('./data/comfort-skin.sqlite'),
+  UPLOAD_DIR: z.string().min(1).optional(),
   STOREFRONT_DIR: z.string().min(1).optional(),
   ALLOWED_ORIGINS: z.string().default('http://localhost:5173,http://127.0.0.1:5173'),
   COOKIE_SECURE: z.enum(['true', 'false']).optional(),
@@ -26,10 +27,12 @@ const environment = z.object({
 
 export function getConfig(env = process.env) {
   const parsed = environment.parse(env);
+  const databasePath = parsed.DATABASE_PATH === ':memory:' ? ':memory:' : resolve(parsed.DATABASE_PATH);
   return {
     host: parsed.HOST,
     port: parsed.PORT,
-    databasePath: parsed.DATABASE_PATH === ':memory:' ? ':memory:' : resolve(parsed.DATABASE_PATH),
+    databasePath,
+    uploadDir: resolve(parsed.UPLOAD_DIR ?? resolve(databasePath === ':memory:' ? 'data' : dirname(databasePath), 'uploads')),
     storefrontDir: parsed.STOREFRONT_DIR ? resolve(parsed.STOREFRONT_DIR) : undefined,
     allowedOrigins: new Set(parsed.ALLOWED_ORIGINS.split(',').map((origin) => origin.trim()).filter(Boolean)),
     cookieSecure: parsed.COOKIE_SECURE === undefined ? parsed.NODE_ENV === 'production' : parsed.COOKIE_SECURE === 'true',

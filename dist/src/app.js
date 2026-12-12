@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import express from 'express';
 import { ZodError } from 'zod';
 import { securityHeaders } from "./http/security.js";
@@ -82,6 +83,7 @@ export function createApp(db, config, extensions = [], delivery = { mailer: crea
     app.use('/api', notFound);
     const storefrontDir = config.storefrontDir;
     if (storefrontDir) {
+        app.use('/catalog', express.static(resolve(config.uploadDir, 'catalog'), { index: false, redirect: false, maxAge: '1d' }));
         app.use(createStorefrontRouter(db, storefrontDir, config.environment === 'production'));
     }
     app.use(notFound);

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { createContactSettingsRouter, wholesaleContactMessage } from "./contact-settings.js";
 import { all, HttpError, one } from "../db.js";
 import { catalogPreviewAction } from "../seed-catalog-drafts.js";
 function productView(db, product) {
@@ -46,6 +47,7 @@ export function findGroupedSlug(db, slug) {
 }
 export function createCatalogRouter(db, includeDemoProducts) {
     const router = Router();
+    router.use(createContactSettingsRouter(db));
     router.get('/store-contact', (_req, res) => {
         const facebook = process.env.STORE_FACEBOOK_URL?.trim();
         let facebookUrl;
@@ -58,7 +60,7 @@ export function createCatalogRouter(db, includeDemoProducts) {
             }
             catch { /* An invalid contact link is unavailable. */ }
         }
-        res.json({ facebookUrl });
+        res.set('Cache-Control', 'no-cache').json({ facebookUrl, wholesaleMessage: wholesaleContactMessage(db) });
     });
     router.get('/products', (req, res) => {
         const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase().slice(0, 100) : '';

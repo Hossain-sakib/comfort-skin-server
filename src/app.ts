@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import express from 'express';
 import type { ErrorRequestHandler, RequestHandler, Router } from 'express';
@@ -84,6 +85,7 @@ export function createApp(db: DatabaseSync, config: Config, extensions: Router[]
 
   const storefrontDir = config.storefrontDir;
   if (storefrontDir) {
+    app.use('/catalog', express.static(resolve(config.uploadDir, 'catalog'), { index: false, redirect: false, maxAge: '1d' }));
     app.use(createStorefrontRouter(db, storefrontDir, config.environment === 'production'));
   }
 

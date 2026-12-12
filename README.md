@@ -119,3 +119,7 @@ The API acceptance suite creates and cleans up an isolated database. It covers g
 ### Meta Conversions API
 
 The owner can save the dataset ID and access token in **Dashboard → Meta marketing**. Tokens are encrypted using `META_CREDENTIALS_SECRET` (at least 32 characters), with the existing `CONTACT_OTP_SECRET` as a fallback. Keep the selected secret stable. After changing it, re-enter the access token. Use a code from Meta Events Manager’s **Test events** page to send a synthetic connection event.
+
+## Product data and media storage
+
+Keep the SQLite database and the sibling `uploads/` directory in the same persistent backup. Set `UPLOAD_DIR` only when you need a different persistent location. On startup, existing tracked uploads from the legacy `data/uploads/` directory are copied if needed. Packaged product photos referenced by the catalog are copied into `uploads/catalog/` and registered in the same Media Library as new uploads. Their storefront URLs are preserved.

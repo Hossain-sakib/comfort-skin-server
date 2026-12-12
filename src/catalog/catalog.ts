@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
+import { createContactSettingsRouter, wholesaleContactMessage } from './contact-settings.ts';
 import { all, HttpError, one } from '../db.ts';
 import { catalogPreviewAction } from '../seed-catalog-drafts.ts';
 
@@ -64,6 +65,7 @@ export function findGroupedSlug(db: DatabaseSync, slug: string) {
 
 export function createCatalogRouter(db: DatabaseSync, includeDemoProducts: boolean) {
   const router = Router();
+  router.use(createContactSettingsRouter(db));
   router.get('/store-contact', (_req, res) => {
     const facebook = process.env.STORE_FACEBOOK_URL?.trim();
     let facebookUrl: string | undefined;
@@ -74,7 +76,7 @@ export function createCatalogRouter(db: DatabaseSync, includeDemoProducts: boole
           && !url.username && !url.password && url.pathname !== '/') facebookUrl = url.href;
       } catch { /* An invalid contact link is unavailable. */ }
     }
-    res.json({ facebookUrl });
+    res.set('Cache-Control', 'no-cache').json({ facebookUrl, wholesaleMessage: wholesaleContactMessage(db) });
   });
   router.get('/products', (req, res) => {
     const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase().slice(0, 100) : '';
