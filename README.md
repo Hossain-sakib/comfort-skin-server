@@ -8,6 +8,7 @@ Express and TypeScript power the Bangladesh storefront and operations workspace.
 - `src/catalog/` serves products, variants, collections, and categories to the storefront.
 - `src/commerce/` handles orders, wholesale, reservations, and stock movements.
 - `src/backoffice/` provides management routes, promotions, and sales reporting.
+- `src/marketing/` manages Meta Pixel settings and exposes only the enabled public Pixel ID.
 - `src/integrations/` contains the email and SMS delivery adapters.
 - `src/app.ts` connects the feature routers. `src/server.ts` opens the database and starts the API.
 

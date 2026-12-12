@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import express from 'express';
 import type { ErrorRequestHandler, RequestHandler, Router } from 'express';
 import { ZodError } from 'zod';
+import { createMetaRouter } from './marketing/meta.ts';
 import { createAuthRouter, sessionMiddleware } from './auth/auth.ts';
 import { createCatalogRouter } from './catalog/catalog.ts';
 import { createStorefrontRouter } from './catalog/storefront.ts';
@@ -22,6 +23,7 @@ const handleError: ErrorRequestHandler = (error, _req, res, next) => {
     res.status(400).json({ error: first && field ? `${field}: ${first.message}` : first?.message ?? 'Enter valid request details.' });
     return;
   }
+  if (error instanceof URIError) { res.status(400).json({ error: 'This URL contains invalid encoding.' }); return; }
   if (error instanceof HttpError) { res.status(error.status).json({ error: error.message }); return; }
   if (error instanceof SyntaxError && 'status' in error && error.status === 400) {
     res.status(400).json({ error: 'Send a valid JSON request.' });
@@ -47,6 +49,8 @@ export function createApp(db: DatabaseSync, config: Config, extensions: Router[]
   app.use((_req, res, next) => {
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('Referrer-Policy', 'no-referrer');
+    res.set('X-Frame-Options', 'DENY');
+    res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     next();
   });
 
@@ -77,7 +81,7 @@ export function createApp(db: DatabaseSync, config: Config, extensions: Router[]
     db.prepare('SELECT 1').get();
     res.json({ status: 'ok', currency: 'BDT' });
   });
-  app.use('/api', createAuthRouter(db, config), contact.router, createCatalogRouter(db, config.environment !== 'production'), createCommerceRouter(db, config, contact.methods), ...extensions);
+  app.use('/api', createAuthRouter(db, config), createMetaRouter(db), contact.router, createCatalogRouter(db, config.environment !== 'production'), createCommerceRouter(db, config, contact.methods), ...extensions);
   app.use('/api', notFound);
 
   const storefrontDir = config.storefrontDir;

@@ -139,13 +139,44 @@ export function createAuthRouter(db: DatabaseSync, config: Config) {
     const record = one<User & { password_hash: string }>(db,
       'SELECT id, name, email, role, password_hash FROM users WHERE email = ? AND active = 1', email);
     if (!(await verifyPassword(password, record?.password_hash)) || !record ||
-        (config.contactVerificationRequired && record.role === 'customer')) {
+        (config.contactVerificationRequired && record.role === 'customer') ||
+        !one(db, 'SELECT 1 FROM users WHERE id = ? AND password_hash = ? AND role = ? AND active = 1', record.id, record.password_hash, record.role)) {
       throw new HttpError(401, 'Email or password is incorrect.');
     }
     attempts.delete(key);
     const { id, name, role } = record;
     startSession(db, req, res, config, id);
     res.json({ user: { id, name, email: record.email, role } });
+  });
+
+  router.get('/auth/password', requireRoles(), (req, res) => {
+    res.json({ available: req.user!.role !== 'customer' || !config.contactVerificationRequired });
+  });
+
+  router.put('/auth/password', requireRoles(), async (req, res) => {
+    const user = req.user!;
+    if (user.role === 'customer' && config.contactVerificationRequired) {
+      throw new HttpError(403, 'This account signs in with a verification code.');
+    }
+    const data = z.object({ currentPassword: z.string().min(1).max(128), newPassword: z.string().min(12).max(128) }).parse(req.body);
+    if (data.currentPassword === data.newPassword) throw new HttpError(400, 'Choose a different new password.');
+    const key = throttle(req, user.email ?? String(user.id));
+    const saved = one<{ password_hash: string }>(db, 'SELECT password_hash FROM users WHERE id = ? AND active = 1', user.id);
+    if (!saved || !(await verifyPassword(data.currentPassword, saved.password_hash))) {
+      throw new HttpError(403, 'Current password is incorrect.');
+    }
+    const hash = await createPasswordHash(data.newPassword);
+    const sessionHash = digest(getToken(req)!);
+    transaction(db, () => {
+      const currentSession = one(db, 'SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > ?', sessionHash, user.id, Date.now());
+      if (!currentSession) throw new HttpError(401, 'Sign in again and retry.');
+      const updated = run(db, 'UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ? AND active = 1', hash, user.id, saved.password_hash);
+      if (!updated.changes) throw new HttpError(409, 'Your account changed. Sign in again and retry.');
+      run(db, 'DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?', user.id, sessionHash);
+      audit(db, { actorId: user.id, action: 'change_password', entity: 'user', entityId: user.id });
+    });
+    attempts.delete(key);
+    res.status(204).end();
   });
 
   router.post('/auth/logout', (req, res) => {
