@@ -23,7 +23,7 @@ const productInput = categoryInput.extend({
     demo: z.boolean().default(false),
     collectionIds: z.array(id).max(30).default([]),
 });
-const productCreation = productInput.extend({ variantSetup: generationInput.optional() });
+const productWithVariantSetup = productInput.extend({ variantSetup: generationInput.optional() });
 const hexSwatch = z.string().trim().regex(/^#[0-9a-f]{6}$/i, 'Use a six-digit hex colour.').nullable().optional();
 const variantInput = z.object({
     productId: id, sku, color: shortText, size: shortText, swatchBody: hexSwatch, swatchBand: hexSwatch,
@@ -216,18 +216,26 @@ export function createBackofficeRouter(db) {
                 return output(record(db, table, saved));
             });
         }
-        router.get(`/admin/${route}`, read, (_req, res) => {
+        router.get(`/admin/${route}`, read, (req, res) => {
+            if (table === 'variants' && req.query.productId !== undefined) {
+                const productId = id.parse(req.query.productId);
+                return res.json(db.prepare('SELECT * FROM variants WHERE product_id = ? ORDER BY id DESC').all(productId).map(output));
+            }
             const visible = table === 'products' ? ' WHERE id NOT IN (SELECT source_product_id FROM catalog_group_members)' : '';
             res.json(db.prepare(`SELECT * FROM ${table}${visible} ORDER BY id DESC`).all().map(output));
         });
         router.get(`/admin/${route}/:id`, read, (req, res) => {
             res.json(output(record(db, table, id.parse(req.params.id))));
         });
-        router.post(`/admin/${route}`, write, (req, res) => {
-            const data = table === 'products' ? productCreation.parse(req.body) : schema.parse(req.body);
-            if ('variantSetup' in data && data.variantSetup && !['admin', 'inventory'].includes(req.user.role)) {
+        function authorizeVariantSetup(data, role) {
+            if (data.variantSetup && !['admin', 'inventory'].includes(role)) {
                 throw new HttpError(403, 'You do not have access to create variants.');
             }
+        }
+        const writeSchema = table === 'products' ? productWithVariantSetup : schema;
+        router.post(`/admin/${route}`, write, (req, res) => {
+            const data = writeSchema.parse(req.body);
+            authorizeVariantSetup(data, req.user.role);
             res.status(201).json(save(data, req.user.id));
         });
         {
@@ -267,7 +275,9 @@ export function createBackofficeRouter(db) {
             });
         }
         router.patch(`/admin/${route}/:id`, write, (req, res) => {
-            res.json(save(parsePatch(schema, req.body), req.user.id, id.parse(req.params.id)));
+            const data = parsePatch(writeSchema, req.body);
+            authorizeVariantSetup(data, req.user.role);
+            res.json(save(data, req.user.id, id.parse(req.params.id)));
         });
     }
     router.get('/admin/purchase-orders', inventoryStaff, (_req, res) => {
