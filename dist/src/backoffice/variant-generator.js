@@ -10,7 +10,8 @@ export const generationInput = z.object({
     skuPrefix: sku.max(60).optional(),
     swatches: z.array(z.object({
         colour: shortText,
-        value: z.string().regex(/^#[0-9a-f]{6}$/i).nullable(),
+        value: z.string().regex(/^#[0-9a-f]{6}$/i).nullish(),
+        band: z.string().regex(/^#[0-9a-f]{6}$/i).nullish(),
     })).max(30).optional(),
 }).superRefine(({ colours, sizes, packs, locationId, swatches = [] }, ctx) => {
     if (colours.length * sizes.length * packs.length > 300)
@@ -55,10 +56,12 @@ export function generateVariants(db, productId, actorId, input) {
                     created++;
                 }
         const swatches = input.swatches ?? [];
-        for (const { colour, value } of swatches) {
-            run(db, `INSERT INTO product_swatches (product_id, color, swatch_body)
-        SELECT DISTINCT product_id, color, ? FROM variants WHERE product_id = ? AND color = ? COLLATE NOCASE
-        ON CONFLICT (product_id, color) DO UPDATE SET swatch_body = excluded.swatch_body`, value, productId, colour);
+        for (const { colour, value, band } of swatches) {
+            run(db, `INSERT INTO product_swatches (product_id, color, swatch_body, swatch_band)
+        SELECT DISTINCT product_id, color, ?, ? FROM variants WHERE product_id = ? AND color = ? COLLATE NOCASE
+        ON CONFLICT (product_id, color) DO UPDATE SET
+          swatch_body = CASE WHEN ? THEN excluded.swatch_body ELSE product_swatches.swatch_body END,
+          swatch_band = CASE WHEN ? THEN excluded.swatch_band ELSE product_swatches.swatch_band END`, value ?? null, band ?? null, productId, colour, Number(value !== undefined), Number(band !== undefined));
         }
         if (created || swatches.length)
             audit(db, {
