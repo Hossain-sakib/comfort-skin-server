@@ -1,7 +1,7 @@
-import { createHash, randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, scrypt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
-import { Router } from 'express';
+import { raw, Router } from 'express';
 import type { Request, RequestHandler, Response } from 'express';
 import { z } from 'zod';
 import type { Config } from '../config.ts';
@@ -69,13 +69,14 @@ export function sessionMiddleware(db: DatabaseSync, config: Config): RequestHand
     const token = getToken(req);
     if (token) {
       const record = one<Omit<User, 'contactVerified'> & { contact_verified_at: number | null }>(db,
-        `SELECT u.id, u.name, u.email, u.phone, u.role, u.contact_verified_at FROM users u
+        `SELECT u.id, u.name, u.email, u.phone, u.role, u.contact_verified_at,
+        (SELECT version FROM user_profile_photos WHERE user_id = u.id) AS photoVersion FROM users u
         JOIN sessions s ON s.user_id = u.id WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1
         AND (? = 0 OR u.role <> 'customer' OR u.contact_verified_at IS NOT NULL)`,
       digest(token), Date.now(), Number(config.contactVerificationRequired));
       if (record) {
-        const { contact_verified_at, ...user } = record;
-        req.user = { ...user, contactVerified: contact_verified_at !== null };
+        const { contact_verified_at, photoVersion, ...user } = record;
+        req.user = { ...user, ...(photoVersion ? { photoVersion } : {}), contactVerified: contact_verified_at !== null };
       }
     }
     next();
@@ -115,6 +116,33 @@ export function createAuthRouter(db: DatabaseSync, config: Config) {
   }
 
   router.get('/auth/me', (req, res) => res.json({ user: req.user ?? null }));
+
+  const photoPath = '/auth/me/photo';
+  router.get(photoPath, requireRoles(), (req, res) => {
+    const photo = one<{ image: Uint8Array }>(db, 'SELECT image FROM user_profile_photos WHERE user_id = ?', req.user!.id);
+    if (!photo) throw new HttpError(404, 'No profile photo has been uploaded.');
+    res.set('Cache-Control', 'private, no-store').set('X-Content-Type-Options', 'nosniff')
+      .type('image/jpeg').send(Buffer.from(photo.image));
+  });
+
+  router.put(photoPath, requireRoles(), raw({ type: 'image/jpeg', limit: '256kb' }), (req, res) => {
+    const image: unknown = req.body;
+    if (!req.is('image/jpeg') || !Buffer.isBuffer(image) || image.length < 5 ||
+        !image.subarray(0, 3).equals(Buffer.from([255, 216, 255])) || image.readUInt16BE(image.length - 2) !== 0xffd9) {
+      throw new HttpError(415, 'Upload a valid JPEG profile photo.');
+    }
+    const user = req.user!;
+    const photoVersion = randomUUID();
+    run(db, `INSERT INTO user_profile_photos (user_id, version, image) VALUES (?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET version = excluded.version, image = excluded.image`, user.id, photoVersion, image);
+    res.json({ user: { ...user, photoVersion } });
+  });
+
+  router.delete(photoPath, requireRoles(), (req, res) => {
+    const user = req.user!;
+    run(db, 'DELETE FROM user_profile_photos WHERE user_id = ?', user.id);
+    res.json({ user: { ...user, photoVersion: null } });
+  });
 
   router.patch('/auth/me', requireRoles(), (req, res) => {
     const { name } = z.object({ name: z.string().trim().min(2).max(100).refine(value => !/\p{Cc}/u.test(value), 'Use a single line for your name.') }).parse(req.body);

@@ -23,6 +23,7 @@ const productInput = categoryInput.extend({
     demo: z.boolean().default(false),
     collectionIds: z.array(id).max(30).default([]),
 });
+const productCreation = productInput.extend({ variantSetup: generationInput.optional() });
 const hexSwatch = z.string().trim().regex(/^#[0-9a-f]{6}$/i, 'Use a six-digit hex colour.').nullable().optional();
 const variantInput = z.object({
     productId: id, sku, color: shortText, size: shortText, swatchBody: hexSwatch, swatchBand: hexSwatch,
@@ -181,7 +182,7 @@ export function createBackofficeRouter(db) {
         function save(data, actorId, entityId) {
             return transaction(db, () => {
                 const existing = entityId ? record(db, table, entityId) : null;
-                const { collectionIds, swatchBody, swatchBand, ...values } = data;
+                const { collectionIds, swatchBody, swatchBand, variantSetup, ...values } = data;
                 if (table === 'products' && entityId && values.active && db.prepare('SELECT 1 FROM catalog_group_members WHERE source_product_id = ?').get(entityId)) {
                     throw new HttpError(409, 'This colourway belongs to a grouped product. Publish the grouped product instead.');
                 }
@@ -199,6 +200,9 @@ export function createBackofficeRouter(db) {
                     for (const collectionId of new Set(collectionIds)) {
                         run(db, 'INSERT INTO product_collections (product_id, collection_id) VALUES (?, ?)', saved, collectionId);
                     }
+                }
+                if (table === 'products' && variantSetup) {
+                    generateVariants(db, saved, actorId, generationInput.parse(variantSetup));
                 }
                 if (table === 'variants' && (swatchBody !== undefined || swatchBand !== undefined)) {
                     const variant = record(db, table, saved);
@@ -220,7 +224,11 @@ export function createBackofficeRouter(db) {
             res.json(output(record(db, table, id.parse(req.params.id))));
         });
         router.post(`/admin/${route}`, write, (req, res) => {
-            res.status(201).json(save(schema.parse(req.body), req.user.id));
+            const data = table === 'products' ? productCreation.parse(req.body) : schema.parse(req.body);
+            if ('variantSetup' in data && data.variantSetup && !['admin', 'inventory'].includes(req.user.role)) {
+                throw new HttpError(403, 'You do not have access to create variants.');
+            }
+            res.status(201).json(save(data, req.user.id));
         });
         {
             const bulkSchemas = {

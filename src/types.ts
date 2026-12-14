@@ -7,6 +7,7 @@ export interface User {
   email: string | null;
   phone?: string | null;
   contactVerified?: boolean;
+  photoVersion?: string | null;
   role: Role;
 }
 

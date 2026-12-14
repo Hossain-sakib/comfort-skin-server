@@ -199,7 +199,7 @@ export function placeOrder(db: DatabaseSync, options: {
       if (!first || rest.some((line) => line.product_id !== first.product_id || line.size !== first.size)) {
         throw new HttpError(400, 'Each mixed box must contain pairs of the same product and size.');
       }
-      return `${quantity} × mixed box, ${first.product_name}, ${first.size} — ${pairs.map((pair) => pair.color).join(' / ')}`;
+      return `${quantity} × 3-piece box, ${first.product_name}, ${first.size} — ${pairs.map((pair) => pair.color).join(' / ')}`;
     }).join('\n');
     const codeForPricing = channel === 'retail' && !options.exchangeFor ? input.discountCode : undefined;
     const { subtotal, discount, reduction, shipping, total } = priceOrder(db, lines, options.exchangeFor ? 0 : settings.shippingFee, codeForPricing);

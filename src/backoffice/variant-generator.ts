@@ -2,13 +2,14 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { changeStock } from '../commerce/stock.ts';
 import { audit, HttpError, run, transaction } from '../db.ts';
-import { id, money, record, shortText } from './backoffice-utils.ts';
+import { id, money, record, shortText, sku } from './backoffice-utils.ts';
 
 export const generationInput = z.object({
   colours: z.array(shortText).min(1).max(30),
   sizes: z.array(z.enum(['S', 'M', 'L', 'XL', 'XXL'])).min(1).max(12),
   packs: z.array(z.object({ packSize: z.union([z.literal(1), z.literal(3)]), price: money, quantity: z.number().int().min(0).max(10000) })).min(1).max(2),
   locationId: id.optional(),
+  skuPrefix: sku.max(60).optional(),
 }).superRefine(({ colours, sizes, packs, locationId }, ctx) => {
   if (colours.length * sizes.length * packs.length > 300) ctx.addIssue({ code: 'custom', message: 'Generate up to 300 variants at a time.' });
   if (new Set(packs.map(pack => pack.packSize)).size !== packs.length) ctx.addIssue({ code: 'custom', message: 'Select each pack type once.' });
@@ -27,13 +28,14 @@ export function generateVariants(db: DatabaseSync, productId: number, actorId: n
 
     const existing = db.prepare('SELECT 1 FROM variants WHERE product_id = ? AND color = ? COLLATE NOCASE AND size = ? COLLATE NOCASE AND pack_size = ?');
     const skuTaken = db.prepare('SELECT 1 FROM variants WHERE sku = ?');
+    const prefix = input.skuPrefix ?? `CS-P${productId}`;
     let serial = 1;
     let created = 0;
     let skipped = 0;
     for (const colour of input.colours) for (const size of input.sizes) for (const pack of input.packs) {
       if (existing.get(productId, colour, size, pack.packSize)) { skipped++; continue; }
-      let sku = `CS-P${productId}-V${serial++}`;
-      while (skuTaken.get(sku)) sku = `CS-P${productId}-V${serial++}`;
+      let sku = `${prefix}-V${serial++}`;
+      while (skuTaken.get(sku)) sku = `${prefix}-V${serial++}`;
       const variantId = Number(run(db, 'INSERT INTO variants (product_id, sku, color, size, pack_size, price, active) VALUES (?, ?, ?, ?, ?, ?, 1)',
         productId, sku, colour, size, pack.packSize, pack.price).lastInsertRowid);
       if (pack.quantity && input.locationId) changeStock(db, { variantId, locationId: input.locationId, onHandDelta: pack.quantity, reservedDelta: 0, reason: 'opening_stock', actorId });
