@@ -36,6 +36,25 @@ test('production renders catalog metadata and a sitemap for published pages', as
     const product = await (await request(`/products/${slug}`)).text();
     assert.match(product, /<title>Jockey Men’s Trunks – Navy with Tonal Waistband \| Comfort Skin<\/title>/);
     assert.match(product, /Navy fabric with a dark navy waistband/);
+    const readGraph = (html) => JSON.parse(html.match(/<script type="application\/ld\+json">(.*?)<\/script>/s)[1])['@graph'];
+    const [preview, crumbs] = readGraph(product);
+    assert.equal(preview['@type'], 'Product');
+    assert.equal(preview.brand.name, 'Jockey');
+    assert.ok(!Object.hasOwn(preview, 'offers'));
+    assert.equal(crumbs.itemListElement.at(-1).item, `https://comfortskinbd.com/products/${slug}`);
+    assert.equal(readGraph(await (await request('/')).text()).find(entry => entry['@type'] === 'WebSite').inLanguage, 'en-BD');
+
+    const search = await (await request('/shop?q=navy')).text();
+    assert.match(search, /name="robots" content="noindex,follow"/);
+    assert.match(search, /<link rel="canonical" href="https:\/\/comfortskinbd.com\/shop">/);
+    assert.equal((await request('/wholesale/apply')).status, 200);
+    assert.equal((await request('/unknown-page')).status, 404);
+
+    db.prepare(`UPDATE variants SET active=1, size='M', price=12900
+      WHERE product_id=(SELECT id FROM products WHERE slug=?) AND pack_size=1`).run(slug);
+    const [listedProduct] = readGraph(await (await request(`/products/${slug}`)).text());
+    assert.equal(listedProduct.offers.priceCurrency, 'BDT');
+    assert.equal(listedProduct.offers.price, '129.00');
     const products = await (await request('/api/products')).json();
     assert.equal(products.length, 26);
     const sitemap = await (await request('/sitemap.xml')).text();
