@@ -1,4 +1,4 @@
-import { generateVariants, generationInput } from "./variant-generator.js";
+import { fillNamedSwatch, generateVariants, generationInput } from "./variant-generator.js";
 import { Router } from 'express';
 import { z } from 'zod';
 import { hashPassword, requireRoles } from "../auth/auth.js";
@@ -212,8 +212,11 @@ export function createBackofficeRouter(db) {
                     run(db, `INSERT INTO product_swatches (product_id, color, swatch_body, swatch_band) VALUES (?, ?, ?, ?)
             ON CONFLICT (product_id, color) DO UPDATE SET swatch_body = excluded.swatch_body, swatch_band = excluded.swatch_band`, productId, color, (swatchBody === undefined ? current?.swatch_body ?? null : swatchBody), (swatchBand === undefined ? current?.swatch_band ?? null : swatchBand));
                 }
+                const savedRow = record(db, table, saved);
+                if (table === 'variants')
+                    fillNamedSwatch(db, Number(savedRow.product_id), String(savedRow.color));
                 audit(db, { actorId, action: entityId ? 'update' : 'create', entity: route, entityId: saved, details: data });
-                return output(record(db, table, saved));
+                return output(savedRow);
             });
         }
         router.get(`/admin/${route}`, read, (req, res) => {

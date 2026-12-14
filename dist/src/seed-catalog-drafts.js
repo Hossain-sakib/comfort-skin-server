@@ -1,3 +1,4 @@
+import { fillNamedSwatch } from "./backoffice/variant-generator.js";
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { changeStock } from "./commerce/stock.js";
@@ -115,6 +116,7 @@ export function seedCatalogDrafts(db, actorId) {
             VALUES (?, ?, ?, ?, ?, ?, 0)`, product.id, sku, colorName, unassignedCatalogSize, packSize, unitPrice * packSize).lastInsertRowid);
                     changeStock(db, { actorId, variantId, locationId, onHandDelta: quantity, reservedDelta: 0, reason: 'catalog_opening_stock' });
                 }
+                fillNamedSwatch(db, product.id, colorName);
                 audit(db, { actorId, action: importAction, entity: 'product', entityId: product.id, details: { sourceSlug } });
                 created += 1;
             }

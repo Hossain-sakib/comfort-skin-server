@@ -1,4 +1,4 @@
-import { generateVariants, generationInput } from './variant-generator.ts'
+import { fillNamedSwatch, generateVariants, generationInput } from './variant-generator.ts'
 import { Router } from 'express'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { z } from 'zod'
@@ -222,8 +222,10 @@ export function createBackofficeRouter(db: DatabaseSync) {
           productId, color, (swatchBody === undefined ? current?.swatch_body ?? null : swatchBody) as string | null,
           (swatchBand === undefined ? current?.swatch_band ?? null : swatchBand) as string | null)
         }
+        const savedRow = record(db, table, saved)
+        if (table === 'variants') fillNamedSwatch(db, Number(savedRow.product_id), String(savedRow.color))
         audit(db, { actorId, action: entityId ? 'update' : 'create', entity: route, entityId: saved, details: data })
-        return output(record(db, table, saved))
+        return output(savedRow)
       })
     }
     router.get(`/admin/${route}`, read, (req, res) => {

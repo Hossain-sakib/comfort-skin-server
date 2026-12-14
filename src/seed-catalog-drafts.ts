@@ -1,3 +1,4 @@
+import { fillNamedSwatch } from './backoffice/variant-generator.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -122,6 +123,7 @@ export function seedCatalogDrafts(db: DatabaseSync, actorId?: number) {
             VALUES (?, ?, ?, ?, ?, ?, 0)`, product.id, sku, colorName, unassignedCatalogSize, packSize, unitPrice * packSize).lastInsertRowid);
           changeStock(db, { actorId, variantId, locationId, onHandDelta: quantity, reservedDelta: 0, reason: 'catalog_opening_stock' });
         }
+        fillNamedSwatch(db, product.id, colorName);
         audit(db, { actorId, action: importAction, entity: 'product', entityId: product.id, details: { sourceSlug } });
         created += 1;
       }

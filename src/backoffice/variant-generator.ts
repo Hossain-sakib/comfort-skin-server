@@ -25,6 +25,14 @@ export const generationInput = z.object({
   if (packs.some(pack => pack.quantity > 0) && !locationId) ctx.addIssue({ code: 'custom', message: 'Choose a stock location.' });
 });
 
+export function fillNamedSwatch(db: DatabaseSync, productId: number, colour: string) {
+  run(db, `INSERT INTO product_swatches (product_id, color, swatch_body, swatch_band)
+    SELECT ?, ?, body, band FROM catalog_swatch_defaults WHERE colour = ? COLLATE NOCASE
+    ON CONFLICT (product_id, color) DO UPDATE SET
+      swatch_body = COALESCE(product_swatches.swatch_body, excluded.swatch_body),
+      swatch_band = COALESCE(product_swatches.swatch_band, excluded.swatch_band)`, productId, colour, colour);
+}
+
 export function generateVariants(db: DatabaseSync, productId: number, actorId: number, input: z.infer<typeof generationInput>) {
   return transaction(db, () => {
     record(db, 'products', productId);
@@ -58,6 +66,10 @@ export function generateVariants(db: DatabaseSync, productId: number, actorId: n
           swatch_body = CASE WHEN ? THEN excluded.swatch_body ELSE product_swatches.swatch_body END,
           swatch_band = CASE WHEN ? THEN excluded.swatch_band ELSE product_swatches.swatch_band END`,
       value ?? null, band ?? null, productId, colour, Number(value !== undefined), Number(band !== undefined));
+    }
+    for (const colour of input.colours) {
+      const names = db.prepare('SELECT DISTINCT color FROM variants WHERE product_id = ? AND color = ? COLLATE NOCASE').all(productId, colour);
+      for (const name of names) fillNamedSwatch(db, productId, String(name.color));
     }
     if (created || swatches.length) audit(db, {
       actorId, action: 'generate_variants', entity: 'product', entityId: productId, details: { created, skipped, swatches },
