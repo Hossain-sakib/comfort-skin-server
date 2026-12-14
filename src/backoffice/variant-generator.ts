@@ -10,9 +10,17 @@ export const generationInput = z.object({
   packs: z.array(z.object({ packSize: z.union([z.literal(1), z.literal(3)]), price: money, quantity: z.number().int().min(0).max(10000) })).min(1).max(2),
   locationId: id.optional(),
   skuPrefix: sku.max(60).optional(),
-}).superRefine(({ colours, sizes, packs, locationId }, ctx) => {
+  swatches: z.array(z.object({
+    colour: shortText,
+    value: z.string().regex(/^#[0-9a-f]{6}$/i).nullable(),
+  })).max(30).optional(),
+}).superRefine(({ colours, sizes, packs, locationId, swatches = [] }, ctx) => {
   if (colours.length * sizes.length * packs.length > 300) ctx.addIssue({ code: 'custom', message: 'Generate up to 300 variants at a time.' });
   if (new Set(packs.map(pack => pack.packSize)).size !== packs.length) ctx.addIssue({ code: 'custom', message: 'Select each pack type once.' });
+  const selected = new Set(colours);
+  if (swatches.some(({ colour }) => !selected.has(colour)) || new Set(swatches.map(({ colour }) => colour)).size !== swatches.length) {
+    ctx.addIssue({ code: 'custom', path: ['swatches'], message: 'Set at most one swatch for each selected colour.' });
+  }
   if (packs.some(pack => pack.quantity > 0) && !locationId) ctx.addIssue({ code: 'custom', message: 'Choose a stock location.' });
 });
 
@@ -41,7 +49,16 @@ export function generateVariants(db: DatabaseSync, productId: number, actorId: n
       if (pack.quantity && input.locationId) changeStock(db, { variantId, locationId: input.locationId, onHandDelta: pack.quantity, reservedDelta: 0, reason: 'opening_stock', actorId });
       created++;
     }
-    if (created) audit(db, { actorId, action: 'generate_variants', entity: 'product', entityId: productId, details: { created, skipped } });
+    const swatches = input.swatches ?? [];
+    for (const { colour, value } of swatches) {
+      run(db, `INSERT INTO product_swatches (product_id, color, swatch_body)
+        SELECT DISTINCT product_id, color, ? FROM variants WHERE product_id = ? AND color = ? COLLATE NOCASE
+        ON CONFLICT (product_id, color) DO UPDATE SET swatch_body = excluded.swatch_body`,
+      value, productId, colour);
+    }
+    if (created || swatches.length) audit(db, {
+      actorId, action: 'generate_variants', entity: 'product', entityId: productId, details: { created, skipped, swatches },
+    });
     return { created, skipped };
   });
 }
