@@ -1,4 +1,4 @@
-import { manualPaymentOptions } from './payment-settings.ts';
+import { manualPaymentOptions, manualPaymentProvider, type ManualPaymentOption } from './payment-settings.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
@@ -35,12 +35,12 @@ const orderInput = z.object({
   items,
   customer: z.object({ name: field, phone, email }),
   address: z.object({ line1: field, line2: optionalField, area: field, city: field, district: field, postalCode: optionalField, division: optionalField }),
-  paymentMethod, discountCode, mixedPacks,
+  paymentMethod, manualProvider: manualPaymentProvider.optional(), discountCode, mixedPacks,
 });
 const retailInput = z.object({
   items,
   address: z.object({ name: field, phone, email, street: field, line2: optionalField, area: field, district: field, division: field, postalCode: optionalField }),
-  paymentMethod, discountCode, mixedPacks, expectedTotal: amount.optional(),
+  paymentMethod, manualProvider: manualPaymentProvider.optional(), discountCode, mixedPacks, expectedTotal: amount.optional(),
 });
 
 type OrderInput = z.input<typeof orderInput>;
@@ -55,6 +55,7 @@ interface OrderRow {
   subtotal: number; discount: number; shipping: number; total: number; discount_code: string | null;
   packing_instructions: string;
   carrier: string | null; tracking_number: string | null;
+  manual_payment: string | null;
   expires_at: number; created_at: string; updated_at: string;
 }
 interface OrderLineRow {
@@ -98,6 +99,7 @@ export function getOrder(db: DatabaseSync, orderId: number) {
   return {
     id: order.id, code: order.code, reference: order.code, channel: order.channel,
     status: order.status, paymentMethod: order.payment_method, paymentStatus: order.payment_status,
+    manualPayment: order.manual_payment ? JSON.parse(order.manual_payment) as ManualPaymentOption : undefined,
     subtotal: order.subtotal, discount: order.discount, shipping: order.shipping, total: order.total, discountCode: order.discount_code,
     createdAt: isoDate(order.created_at), updatedAt: isoDate(order.updated_at), expiresAt: new Date(order.expires_at).toISOString(),
     packingInstructions: order.packing_instructions || undefined,
@@ -214,6 +216,11 @@ export function placeOrder(db: DatabaseSync, options: {
     code, options.customerId === undefined ? options.actor?.id ?? null : options.customerId, input.customer.name, input.customer.email, input.customer.phone, JSON.stringify(input.address), channel,
     input.paymentMethod, paymentProviders[input.paymentMethod].initialState(total), subtotal, reduction, shipping, total, discount ? input.discountCode ?? null : null, expiry, packingInstructions);
     const orderId = Number(insert.lastInsertRowid);
+    if (input.manualProvider) {
+      const option = input.paymentMethod === 'manual' && manualPaymentOptions(db).find(entry => entry.provider === input.manualProvider);
+      if (!option) throw new HttpError(409, 'This payment method is no longer available. Choose another method.');
+      run(db, 'UPDATE orders SET manual_payment = ? WHERE id = ?', JSON.stringify(option), orderId);
+    }
     for (const line of lines) {
       const insertLine = run(db, `INSERT INTO order_lines (order_id, variant_id, sku, product_name, color, size, pack_size, quantity, unit_price)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, orderId, line.id, line.sku, line.product_name, line.color, line.size, line.pack_size, line.quantity, line.unitPrice);
@@ -391,7 +398,7 @@ export function createCommerceRouter(db: DatabaseSync, config: Config, verificat
     const orderOptions = {
       input: { items: input.items, customer,
         address: { ...address, line1: street, city: district, district },
-        paymentMethod: input.paymentMethod, discountCode: input.discountCode, mixedPacks: input.mixedPacks },
+        paymentMethod: input.paymentMethod, manualProvider: input.manualProvider, discountCode: input.discountCode, mixedPacks: input.mixedPacks },
       actor: req.user, idempotencyKey: req.get('Idempotency-Key'), settings: config, expectedTotal: input.expectedTotal,
     };
     if (!config.contactVerificationRequired) {
