@@ -1,3 +1,4 @@
+import { checkoutShippingMethod, shippingMethodId, shippingMethods } from './shipping-settings.ts';
 import { cashOnDeliveryEnabled, manualPaymentOptions, manualPaymentProvider, type ManualPaymentOption } from './payment-settings.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -30,17 +31,17 @@ const discountCode = z.string().trim().max(40).transform((code) => code.toUpperC
 
 const mixedPacks = z.array(z.object({ variantIds: z.tuple([id, id, id]), quantity: z.number().int().min(1).max(99) })).max(33).optional();
 
-const quoteInput = z.object({ items, discountCode });
+const quoteInput = z.object({ items, discountCode, shippingMethodId: shippingMethodId.optional() });
 const orderInput = z.object({
   items,
   customer: z.object({ name: field, phone, email }),
   address: z.object({ line1: field, line2: optionalField, area: field, city: field, district: field, postalCode: optionalField, division: optionalField }),
-  paymentMethod, manualProvider: manualPaymentProvider.optional(), discountCode, mixedPacks,
+  paymentMethod, manualProvider: manualPaymentProvider.optional(), shippingMethodId: shippingMethodId.optional(), discountCode, mixedPacks,
 });
 const retailInput = z.object({
   items,
   address: z.object({ name: field, phone, email, street: field, line2: optionalField, area: field, district: field, division: field, postalCode: optionalField }),
-  paymentMethod, manualProvider: manualPaymentProvider.optional(), discountCode, mixedPacks, expectedTotal: amount.optional(),
+  paymentMethod, manualProvider: manualPaymentProvider.optional(), shippingMethodId: shippingMethodId.optional(), discountCode, mixedPacks, expectedTotal: amount.optional(),
 });
 
 type OrderInput = z.input<typeof orderInput>;
@@ -56,6 +57,7 @@ interface OrderRow {
   packing_instructions: string;
   carrier: string | null; tracking_number: string | null;
   manual_payment: string | null;
+  shipping_method: string | null;
   expires_at: number; created_at: string; updated_at: string;
 }
 interface OrderLineRow {
@@ -100,7 +102,7 @@ export function getOrder(db: DatabaseSync, orderId: number) {
     id: order.id, code: order.code, reference: order.code, channel: order.channel,
     status: order.status, paymentMethod: order.payment_method, paymentStatus: order.payment_status,
     manualPayment: order.manual_payment ? JSON.parse(order.manual_payment) as ManualPaymentOption : undefined,
-    subtotal: order.subtotal, discount: order.discount, shipping: order.shipping, total: order.total, discountCode: order.discount_code,
+    subtotal: order.subtotal, discount: order.discount, shipping: order.shipping, shippingMethod: order.shipping_method ?? undefined, total: order.total, discountCode: order.discount_code,
     createdAt: isoDate(order.created_at), updatedAt: isoDate(order.updated_at), expiresAt: new Date(order.expires_at).toISOString(),
     packingInstructions: order.packing_instructions || undefined,
     carrier: order.carrier, trackingNumber: order.tracking_number,
@@ -146,7 +148,7 @@ function priceOrder(db: DatabaseSync, lines: ReturnType<typeof prepareLines>, sh
 function quoteCheckout(db: DatabaseSync, input: z.output<typeof quoteInput>, config: Config) {
   return transaction(db, () => {
     const lines = prepareLines(db, input.items, 'retail', config.environment !== 'production');
-    const { subtotal, reduction, shipping, total } = priceOrder(db, lines, config.shippingFee, input.discountCode);
+    const { subtotal, reduction, shipping, total } = priceOrder(db, lines, checkoutShippingMethod(db, config.shippingFee, input.shippingMethodId).fee, input.discountCode);
     const now = Date.now();
     for (const line of lines) verifyCheckoutStock(db, line.variantId, line.quantity, now);
     return {
@@ -209,7 +211,8 @@ export function placeOrder(db: DatabaseSync, options: {
       return `${quantity} × 3-piece box, ${first.product_name}, ${first.size} — ${pairs.map((pair) => pair.color).join(' / ')}`;
     }).join('\n');
     const codeForPricing = channel === 'retail' && !options.exchangeFor ? input.discountCode : undefined;
-    const { subtotal, discount, reduction, shipping, total } = priceOrder(db, lines, options.exchangeFor ? 0 : settings.shippingFee, codeForPricing);
+    const delivery = options.enforceCheckoutPaymentSettings ? checkoutShippingMethod(db, settings.shippingFee, input.shippingMethodId) : undefined;
+    const { subtotal, discount, reduction, shipping, total } = priceOrder(db, lines, options.exchangeFor ? 0 : delivery?.fee ?? settings.shippingFee, codeForPricing);
     if (options.expectedTotal !== undefined && options.expectedTotal !== total) {
       throw new HttpError(409, 'Your order total changed. Review the updated total before placing your order.');
     }
@@ -220,6 +223,7 @@ export function placeOrder(db: DatabaseSync, options: {
     code, options.customerId === undefined ? options.actor?.id ?? null : options.customerId, input.customer.name, input.customer.email, input.customer.phone, JSON.stringify(input.address), channel,
     input.paymentMethod, paymentProviders[input.paymentMethod].initialState(total), subtotal, reduction, shipping, total, discount ? input.discountCode ?? null : null, expiry, packingInstructions);
     const orderId = Number(insert.lastInsertRowid);
+    if (delivery) run(db, 'UPDATE orders SET shipping_method = ? WHERE id = ?', delivery.name, orderId);
     if (input.manualProvider) {
       const option = input.paymentMethod === 'manual' && manualPaymentOptions(db).find(entry => entry.provider === input.manualProvider);
       if (!option) throw new HttpError(409, 'This payment method is no longer available. Choose another method.');
@@ -392,6 +396,7 @@ export function createCommerceRouter(db: DatabaseSync, config: Config, verificat
   router.get('/checkout/settings', (_req, res) => res.json({
     currency: 'BDT', shippingFee: config.shippingFee, verificationRequired: config.contactVerificationRequired, verificationMethods,
     codEnabled: cashOnDeliveryEnabled(db),
+    shippingMethods: shippingMethods(db, config.shippingFee),
     manualPaymentOptions: manualPaymentOptions(db).map(({ provider }) => ({ provider })),
   }));
   router.post('/checkout/quote', (req, res) => {
@@ -407,7 +412,7 @@ export function createCommerceRouter(db: DatabaseSync, config: Config, verificat
     const orderOptions = {
       input: { items: input.items, customer,
         address: { ...address, line1: street, city: district, district },
-        paymentMethod: input.paymentMethod, manualProvider: input.manualProvider, discountCode: input.discountCode, mixedPacks: input.mixedPacks },
+        paymentMethod: input.paymentMethod, manualProvider: input.manualProvider, shippingMethodId: input.shippingMethodId, discountCode: input.discountCode, mixedPacks: input.mixedPacks },
       actor: req.user, idempotencyKey: req.get('Idempotency-Key'), settings: config, expectedTotal: input.expectedTotal, enforceCheckoutPaymentSettings: true,
     };
     if (!config.contactVerificationRequired) {
