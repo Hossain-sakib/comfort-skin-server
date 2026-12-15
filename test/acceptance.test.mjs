@@ -102,6 +102,41 @@ async function verify(origin) {
   assert.ok(first && second, 'Seed is missing both stocked retail variants.');
   assert.ok(essential.images.length >= 3 && everyday.images.length >= 3);
   assert.equal((await guest('/checkout/settings')).currency, 'BDT');
+
+  const codPath = '/admin/checkout-payment/cash-on-delivery';
+  const manualPath = '/admin/payment-methods/nagad';
+  const shippingPath = '/admin/shipping-methods';
+  const launchSettings = await guest('/checkout/settings');
+  assert.equal(launchSettings.codEnabled, true);
+  assert.deepEqual(launchSettings.manualPaymentOptions, []);
+  await orders(codPath, { method: 'PATCH', body: { enabled: false }, status: 403 });
+  assert.equal((await patch(admin, codPath, { enabled: false })).enabled, false);
+  assert.equal((await guest('/checkout/settings')).codEnabled, false);
+  await post(guest, '/orders', checkout(first.id), { status: 409, idempotencyKey: key() });
+  await patch(admin, codPath, { enabled: true });
+
+  const savedManual = await admin(manualPath, { method: 'PUT', body: {
+    accountType: 'merchant', recipient: '01700000999', instructions: 'Use your order reference.', active: true,
+  } });
+  assert.equal(savedManual.active, false);
+  assert.deepEqual((await guest('/checkout/settings')).manualPaymentOptions, []);
+  await patch(admin, manualPath, { active: true });
+  assert.deepEqual((await guest('/checkout/settings')).manualPaymentOptions, [{ provider: 'nagad' }]);
+  await patch(admin, manualPath, { active: false });
+  await post(guest, '/orders', checkout(first.id, 1, { paymentMethod: 'manual', manualProvider: 'nagad' }), {
+    status: 409, idempotencyKey: key(),
+  });
+
+  const express = await admin(shippingPath + '/new', { method: 'PUT', body: { name: 'Express delivery', fee: 12500, active: true } });
+  const expressQuote = await post(guest, '/checkout/quote', { items: checkout(first.id).items, shippingMethodId: express.id });
+  assert.equal(expressQuote.shipping, 12500);
+  await admin(shippingPath + '/' + express.id, { method: 'PUT', body: { name: express.name, fee: 15000, active: true } });
+  await post(guest, '/orders', checkout(first.id, 1, { shippingMethodId: express.id, expectedTotal: expressQuote.total }), {
+    status: 409, idempotencyKey: key(),
+  });
+  await admin(shippingPath + '/' + express.id, { method: 'PUT', body: { name: express.name, fee: 15000, active: false } });
+  await post(guest, '/checkout/quote', { items: checkout(first.id).items, shippingMethodId: express.id }, { status: 409 });
+
   const locations = await inventory('/admin/locations');
   const warehouse = locations.find(location => location.active);
   assert.ok(warehouse, 'Seed is missing an active inventory location.');
