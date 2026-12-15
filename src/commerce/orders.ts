@@ -1,4 +1,4 @@
-import { manualPaymentOptions, manualPaymentProvider, type ManualPaymentOption } from './payment-settings.ts';
+import { cashOnDeliveryEnabled, manualPaymentOptions, manualPaymentProvider, type ManualPaymentOption } from './payment-settings.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
@@ -167,6 +167,7 @@ export function placeOrder(db: DatabaseSync, options: {
   customerId?: number | null;
   verifiedRetailCheckout?: boolean;
   expectedTotal?: number;
+  enforceCheckoutPaymentSettings?: boolean;
 }) {
   const input = orderInput.parse(options.input);
   const channel = options.channel ?? 'retail';
@@ -181,6 +182,9 @@ export function placeOrder(db: DatabaseSync, options: {
     if (existing) {
       if (existing.request_hash !== signature) throw new HttpError(409, 'This checkout key already belongs to a different order.');
       return getOrder(db, existing.order_id);
+    }
+    if (options.enforceCheckoutPaymentSettings && input.paymentMethod === 'cod' && !cashOnDeliveryEnabled(db)) {
+      throw new HttpError(409, 'Cash on delivery is no longer available. Refresh checkout to see available payment options.');
     }
     if (options.verifiedRetailCheckout && options.actor) {
       const open = one<{ count: number }>(db, `SELECT COUNT(*) AS count FROM orders
@@ -387,6 +391,7 @@ export function createCommerceRouter(db: DatabaseSync, config: Config, verificat
   const router = Router();
   router.get('/checkout/settings', (_req, res) => res.json({
     currency: 'BDT', shippingFee: config.shippingFee, verificationRequired: config.contactVerificationRequired, verificationMethods,
+    codEnabled: cashOnDeliveryEnabled(db),
     manualPaymentOptions: manualPaymentOptions(db).map(({ provider }) => ({ provider })),
   }));
   router.post('/checkout/quote', (req, res) => {
@@ -403,7 +408,7 @@ export function createCommerceRouter(db: DatabaseSync, config: Config, verificat
       input: { items: input.items, customer,
         address: { ...address, line1: street, city: district, district },
         paymentMethod: input.paymentMethod, manualProvider: input.manualProvider, discountCode: input.discountCode, mixedPacks: input.mixedPacks },
-      actor: req.user, idempotencyKey: req.get('Idempotency-Key'), settings: config, expectedTotal: input.expectedTotal,
+      actor: req.user, idempotencyKey: req.get('Idempotency-Key'), settings: config, expectedTotal: input.expectedTotal, enforceCheckoutPaymentSettings: true,
     };
     if (!config.contactVerificationRequired) {
       res.status(201).json(placeOrder(db, orderOptions));
