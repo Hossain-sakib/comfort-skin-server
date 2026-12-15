@@ -8,6 +8,7 @@ import { createMetaRouter } from './marketing/meta.ts';
 import { createAuthRouter, sessionMiddleware } from './auth/auth.ts';
 import { createCatalogRouter } from './catalog/catalog.ts';
 import { createStorefrontRouter } from './catalog/storefront.ts';
+import { createProviderSettingsRouter } from './integrations/provider-settings.ts';
 import { createShippingSettingsRouter } from './commerce/shipping-settings.ts';
 import { createPaymentSettingsRouter } from './commerce/payment-settings.ts';
 import { createCommerceRouter } from './commerce/orders.ts';
@@ -82,7 +83,7 @@ export function createApp(db: DatabaseSync, config: Config, extensions: Router[]
     db.prepare('SELECT 1').get();
     res.json({ status: 'ok', currency: 'BDT' });
   });
-  app.use('/api', createAuthRouter(db, config), createMetaRouter(db, config.metaCredentialsSecret ?? config.contactOtpSecret), contact.router, createCatalogRouter(db, config.environment !== 'production'), createCommerceRouter(db, config, contact.methods), createPaymentSettingsRouter(db), createShippingSettingsRouter(db, config.shippingFee), ...extensions);
+  app.use('/api', createAuthRouter(db, config), createMetaRouter(db, config.metaCredentialsSecret ?? config.contactOtpSecret), contact.router, createCatalogRouter(db, config.environment !== 'production'), createCommerceRouter(db, config, contact.methods), createPaymentSettingsRouter(db), createShippingSettingsRouter(db, config.shippingFee), createProviderSettingsRouter(db, config.providerCredentialsSecret), ...extensions);
   app.use('/api', notFound);
 
   const storefrontDir = config.storefrontDir;
