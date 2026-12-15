@@ -32,12 +32,12 @@ export function createPaymentSettingsRouter(db: DatabaseSync) {
   });
 
   router.put('/admin/payment-methods/:provider', administrator, (req, res) => {
-    const option = paymentOption.parse({ ...req.body, provider: req.params.provider });
+    const option = paymentOption.omit({ active: true }).parse({ ...req.body, provider: req.params.provider });
     transaction(db, () => {
       run(db, `INSERT INTO manual_payment_settings (provider, account_type, recipient, instructions, active)
-        VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider) DO UPDATE SET account_type = excluded.account_type,
+        VALUES (?, ?, ?, ?, 0) ON CONFLICT(provider) DO UPDATE SET account_type = excluded.account_type,
         recipient = excluded.recipient, instructions = excluded.instructions`,
-        option.provider, option.accountType, option.recipient, option.instructions, Number(option.active));
+        option.provider, option.accountType, option.recipient, option.instructions);
       audit(db, { actorId: req.user!.id, action: 'update', entity: 'manual_payment_settings', entityId: option.provider, details: { provider: option.provider } });
     });
     res.json(manualPaymentOptions(db, false).find(entry => entry.provider === option.provider));
