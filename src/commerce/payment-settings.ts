@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireRoles } from '../auth/auth.ts';
-import { all, audit, HttpError, run, transaction } from '../db.ts';
+import { all, audit, HttpError, one, run, transaction } from '../db.ts';
 
 export const manualPaymentProvider = z.enum(['bkash', 'nagad', 'rocket', 'upay', 'tap', 'surecash', 'ok-wallet', 'bank-transfer']);
 const paymentOption = z.object({
@@ -23,9 +23,27 @@ export function manualPaymentOptions(db: DatabaseSync, activeOnly = true) {
   `, Number(activeOnly)).map(option => ({ ...option, active: Boolean(option.active) }));
 }
 
+export function cashOnDeliveryEnabled(db: DatabaseSync) {
+  return one<{ cod_enabled: number }>(db, 'SELECT cod_enabled FROM checkout_payment_preferences WHERE id = 1')?.cod_enabled === 1;
+}
+
 export function createPaymentSettingsRouter(db: DatabaseSync) {
   const router = Router();
   const administrator = requireRoles('admin');
+
+  router.get('/admin/checkout-payment/cash-on-delivery', administrator, (_req, res) => {
+    res.json({ enabled: cashOnDeliveryEnabled(db) });
+  });
+
+  router.patch('/admin/checkout-payment/cash-on-delivery', administrator, (req, res) => {
+    const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body);
+    transaction(db, () => {
+      run(db, `INSERT INTO checkout_payment_preferences (id, cod_enabled) VALUES (1, ?)
+        ON CONFLICT(id) DO UPDATE SET cod_enabled = excluded.cod_enabled`, Number(enabled));
+      audit(db, { actorId: req.user!.id, action: enabled ? 'enable' : 'disable', entity: 'checkout_payment_preferences', entityId: 'cod' });
+    });
+    res.json({ enabled });
+  });
 
   router.get('/admin/payment-methods', administrator, (_req, res) => {
     res.json(manualPaymentOptions(db, false));
