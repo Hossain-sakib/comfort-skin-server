@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireRoles } from '../auth/auth.ts';
-import { all, audit, run, transaction } from '../db.ts';
+import { all, audit, HttpError, run, transaction } from '../db.ts';
 
 export const manualPaymentProvider = z.enum(['bkash', 'nagad', 'rocket', 'upay', 'tap', 'surecash', 'ok-wallet', 'bank-transfer']);
 const paymentOption = z.object({
@@ -36,11 +36,24 @@ export function createPaymentSettingsRouter(db: DatabaseSync) {
     transaction(db, () => {
       run(db, `INSERT INTO manual_payment_settings (provider, account_type, recipient, instructions, active)
         VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider) DO UPDATE SET account_type = excluded.account_type,
-        recipient = excluded.recipient, instructions = excluded.instructions, active = excluded.active`,
+        recipient = excluded.recipient, instructions = excluded.instructions`,
         option.provider, option.accountType, option.recipient, option.instructions, Number(option.active));
-      audit(db, { actorId: req.user!.id, action: 'update', entity: 'manual_payment_settings', entityId: option.provider, details: { provider: option.provider, active: option.active } });
+      audit(db, { actorId: req.user!.id, action: 'update', entity: 'manual_payment_settings', entityId: option.provider, details: { provider: option.provider } });
     });
-    res.json(option);
+    res.json(manualPaymentOptions(db, false).find(entry => entry.provider === option.provider));
+  });
+
+  router.patch('/admin/payment-methods/:provider', administrator, (req, res) => {
+    const provider = manualPaymentProvider.parse(req.params.provider);
+    const { active } = z.object({ active: z.boolean() }).parse(req.body);
+
+    const updated = transaction(db, () => {
+      const result = run(db, 'UPDATE manual_payment_settings SET active = ? WHERE provider = ?', Number(active), provider);
+      if (!result.changes) throw new HttpError(404, 'Save the account details before enabling this payment method.');
+      audit(db, { actorId: req.user!.id, action: active ? 'enable' : 'disable', entity: 'manual_payment_settings', entityId: provider });
+      return manualPaymentOptions(db, false).find(entry => entry.provider === provider);
+    });
+    res.json(updated);
   });
 
   return router;
