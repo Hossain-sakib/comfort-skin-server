@@ -1,3 +1,4 @@
+import { manualPaymentOptions } from './payment-settings.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
@@ -378,7 +379,7 @@ export function recordReturn(db: DatabaseSync, orderId: number, input: z.infer<t
 export function createCommerceRouter(db: DatabaseSync, config: Config, verificationMethods: ContactKind[] = []) {
   const router = Router();
   router.get('/checkout/settings', (_req, res) => res.json({
-    currency: 'BDT', shippingFee: config.shippingFee, verificationRequired: config.contactVerificationRequired, verificationMethods,
+    currency: 'BDT', shippingFee: config.shippingFee, verificationRequired: config.contactVerificationRequired, verificationMethods, manualPaymentOptions: manualPaymentOptions(db),
   }));
   router.post('/checkout/quote', (req, res) => {
     res.json(quoteCheckout(db, quoteInput.parse(req.body), config));
