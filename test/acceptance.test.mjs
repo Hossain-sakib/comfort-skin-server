@@ -108,6 +108,7 @@ async function verify(origin) {
   const shippingPath = '/admin/shipping-methods';
   const launchSettings = await guest('/checkout/settings');
   assert.equal(launchSettings.codEnabled, true);
+  assert.equal(launchSettings.verificationRequired, false);
   assert.deepEqual(launchSettings.manualPaymentOptions, []);
   await orders(codPath, { method: 'PATCH', body: { enabled: false }, status: 403 });
   assert.equal((await patch(admin, codPath, { enabled: false })).enabled, false);
@@ -158,6 +159,8 @@ async function verify(origin) {
   const orderKey = key();
   const payload = checkout(first.id, 2, { ignoredClientTotal: 1 });
   const order = await post(guest, '/orders', payload, { status: 201, idempotencyKey: orderKey });
+  assert.ok(order.customer.id, 'A first guest purchase should create a customer record.');
+  assert.equal((await guest('/auth/me')).user, null, 'A purchase must not authenticate an unverified customer.');
   assert.equal(order.status, 'placed');
   assert.equal(order.subtotal, first.price * 2);
   assert.equal(order.total, order.subtotal + order.shipping);
