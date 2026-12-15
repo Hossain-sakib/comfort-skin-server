@@ -9,7 +9,7 @@ import { getConfig } from '../config.ts';
 import type { Config } from '../config.ts';
 import { emailContact, phoneContact } from '../auth/contact.ts';
 import type { ContactKind } from '../auth/contact.ts';
-import { customerForCheckout } from '../auth/contact-auth.ts';
+import { createUnverifiedCheckoutCustomer, customerForCheckout } from '../auth/contact-auth.ts';
 import { all, audit, HttpError, isoDate, one, run, transaction } from '../db.ts';
 import { changeStock, expireReservations, finishReservation, reserveLine, verifyCheckoutStock } from './stock.ts';
 import { consumeDiscount, resolveDiscount } from '../backoffice/promotions.ts';
@@ -170,6 +170,7 @@ export function placeOrder(db: DatabaseSync, options: {
   verifiedRetailCheckout?: boolean;
   expectedTotal?: number;
   enforceCheckoutPaymentSettings?: boolean;
+  createCheckoutAccount?: boolean;
 }) {
   const input = orderInput.parse(options.input);
   const channel = options.channel ?? 'retail';
@@ -218,9 +219,12 @@ export function placeOrder(db: DatabaseSync, options: {
     }
     const code = 'CS-' + randomBytes(10).toString('hex').toUpperCase();
     const expiry = Date.now() + settings.reservationMinutes * 60_000;
+    const customerId = options.customerId === undefined
+      ? options.actor?.id ?? (options.createCheckoutAccount ? createUnverifiedCheckoutCustomer(db, input.customer) : null)
+      : options.customerId;
     const insert = run(db, `INSERT INTO orders (code, customer_id, customer_name, email, phone, address, channel, payment_method,
       payment_status, subtotal, discount, shipping, total, discount_code, expires_at, packing_instructions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    code, options.customerId === undefined ? options.actor?.id ?? null : options.customerId, input.customer.name, input.customer.email, input.customer.phone, JSON.stringify(input.address), channel,
+    code, customerId, input.customer.name, input.customer.email, input.customer.phone, JSON.stringify(input.address), channel,
     input.paymentMethod, paymentProviders[input.paymentMethod].initialState(total), subtotal, reduction, shipping, total, discount ? input.discountCode ?? null : null, expiry, packingInstructions);
     const orderId = Number(insert.lastInsertRowid);
     if (delivery) run(db, 'UPDATE orders SET shipping_method = ? WHERE id = ?', delivery.name, orderId);
@@ -394,7 +398,7 @@ export function recordReturn(db: DatabaseSync, orderId: number, input: z.infer<t
 export function createCommerceRouter(db: DatabaseSync, config: Config, verificationMethods: ContactKind[] = []) {
   const router = Router();
   router.get('/checkout/settings', (_req, res) => res.json({
-    currency: 'BDT', shippingFee: config.shippingFee, verificationRequired: config.contactVerificationRequired, verificationMethods,
+    currency: 'BDT', shippingFee: config.shippingFee, verificationRequired: config.checkoutContactVerificationRequired, verificationMethods,
     codEnabled: cashOnDeliveryEnabled(db),
     shippingMethods: shippingMethods(db, config.shippingFee),
     manualPaymentOptions: manualPaymentOptions(db).map(({ provider }) => ({ provider })),
@@ -415,8 +419,9 @@ export function createCommerceRouter(db: DatabaseSync, config: Config, verificat
         paymentMethod: input.paymentMethod, manualProvider: input.manualProvider, shippingMethodId: input.shippingMethodId, discountCode: input.discountCode, mixedPacks: input.mixedPacks },
       actor: req.user, idempotencyKey: req.get('Idempotency-Key'), settings: config, expectedTotal: input.expectedTotal, enforceCheckoutPaymentSettings: true,
     };
-    if (!config.contactVerificationRequired) {
-      res.status(201).json(placeOrder(db, orderOptions));
+    if (!config.checkoutContactVerificationRequired) {
+      if (req.user && req.user.role !== 'customer') throw new HttpError(403, 'Sign out of the staff account to check out.');
+      res.status(201).json(placeOrder(db, { ...orderOptions, createCheckoutAccount: !req.user }));
       return;
     }
     expireReservations(db);
