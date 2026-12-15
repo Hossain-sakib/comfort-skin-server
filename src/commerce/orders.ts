@@ -394,6 +394,9 @@ export function createCommerceRouter(db: DatabaseSync, config: Config, verificat
   });
   router.post('/orders', (req, res) => {
     const input = retailInput.parse(req.body);
+    if (input.paymentMethod === 'manual' && !input.manualProvider) {
+      throw new HttpError(400, 'Choose an enabled payment method or cash on delivery.');
+    }
     const { name, email: contactEmail, phone: mobile, street, district, ...address } = input.address;
     const customer = { name, email: contactEmail, phone: mobile };
     const orderOptions = {
