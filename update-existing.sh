@@ -38,12 +38,14 @@ mkdir -p "$app/storefront/catalog"
 cp -a "$build/storefront/catalog/." "$app/storefront/catalog/"
 install -m 644 "$build/catalog-media.json" "$app/catalog-media.json"
 
-cd "$app"
-export NODE_ENV=production DATABASE_PATH="$database"
-if command -v node >/dev/null && [[ $(node -p 'Number(process.versions.node.split(".")[0]) >= 24') == true ]]; then
-  node dist/src/seed-catalog-drafts.js --publish-grouped
-else
-  npx --yes node@24 dist/src/seed-catalog-drafts.js --publish-grouped
+if [[ ${COMFORT_SKIN_PUBLISH_CATALOG:-0} == 1 ]]; then
+  cd "$app"
+  export NODE_ENV=production DATABASE_PATH="$database"
+  if command -v node >/dev/null && [[ $(node -p 'Number(process.versions.node.split(".")[0]) >= 24') == true ]]; then
+    node dist/src/seed-catalog-drafts.js --publish-grouped
+  else
+    npx --yes node@24 dist/src/seed-catalog-drafts.js --publish-grouped
+  fi
 fi
 
 install -m 644 "$build/storefront/index.html" "$app/storefront/index.html.update"
