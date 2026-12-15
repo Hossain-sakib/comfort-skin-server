@@ -4,16 +4,16 @@ import { z } from 'zod';
 import { requireRoles } from '../auth/auth.ts';
 import { all, audit, run, transaction } from '../db.ts';
 
-const provider = z.enum(['bkash', 'nagad', 'rocket', 'upay', 'tap', 'surecash', 'ok-wallet', 'bank-transfer']);
+export const manualPaymentProvider = z.enum(['bkash', 'nagad', 'rocket', 'upay', 'tap', 'surecash', 'ok-wallet', 'bank-transfer']);
 const paymentOption = z.object({
-  provider,
+  provider: manualPaymentProvider,
   accountType: z.enum(['personal', 'merchant']),
   recipient: z.string().trim().min(4).max(120),
   instructions: z.string().trim().max(400).default(''),
   active: z.boolean(),
 });
 
-type ManualPaymentOption = z.infer<typeof paymentOption>;
+export type ManualPaymentOption = z.infer<typeof paymentOption>;
 
 export function manualPaymentOptions(db: DatabaseSync, activeOnly = true) {
   return all<Omit<ManualPaymentOption, 'active'> & { active: number }>(db, `
@@ -38,7 +38,7 @@ export function createPaymentSettingsRouter(db: DatabaseSync) {
         VALUES (?, ?, ?, ?, ?) ON CONFLICT(provider) DO UPDATE SET account_type = excluded.account_type,
         recipient = excluded.recipient, instructions = excluded.instructions, active = excluded.active`,
         option.provider, option.accountType, option.recipient, option.instructions, Number(option.active));
-      audit(db, { actorId: req.user!.id, action: 'update', entity: 'manual_payment_settings', details: { provider: option.provider, active: option.active } });
+      audit(db, { actorId: req.user!.id, action: 'update', entity: 'manual_payment_settings', entityId: option.provider, details: { provider: option.provider, active: option.active } });
     });
     res.json(option);
   });
