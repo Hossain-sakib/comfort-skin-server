@@ -53,6 +53,7 @@ test('verified email and mobile checkout link orders and support return sign-in'
     const config = getConfig({
       NODE_ENV: 'test',
       CONTACT_VERIFICATION_REQUIRED: 'true',
+      CHECKOUT_CONTACT_VERIFICATION_REQUIRED: 'true',
       CONTACT_OTP_SECRET: randomUUID(),
     });
     const emailMessages = [];
