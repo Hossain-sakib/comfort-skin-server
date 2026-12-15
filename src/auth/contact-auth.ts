@@ -69,6 +69,16 @@ function verifiedCustomer(db: DatabaseSync, identity: Contact, name?: string): U
   return user;
 }
 
+export function createUnverifiedCheckoutCustomer(db: DatabaseSync, details: { name: string; email: string; phone: string }) {
+  const email = details.email || null;
+  const phone = email ? null : details.phone;
+  if (one(db, 'SELECT id FROM users WHERE email = ? OR phone = ?', email, phone)) return null;
+  const result = run(db, "INSERT INTO users (email, phone, name, password_hash) VALUES (?, ?, ?, '')", email, phone, details.name);
+  const id = Number(result.lastInsertRowid);
+  audit(db, { action: 'create_checkout_account', entity: 'user', entityId: id });
+  return id;
+}
+
 export function customerForCheckout(db: DatabaseSync, req: Request, details: { name: string; email: string; phone: string }): User {
   if (req.user) {
     if (req.user.role !== 'customer') throw new HttpError(403, 'Sign out of the staff account to check out.');
