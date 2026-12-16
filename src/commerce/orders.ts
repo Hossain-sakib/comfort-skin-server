@@ -135,11 +135,12 @@ function prepareLines(db: DatabaseSync, requested: { variantId: number; quantity
   });
 }
 
-function priceOrder(db: DatabaseSync, lines: ReturnType<typeof prepareLines>, shipping: number, code?: string) {
+function priceOrder(db: DatabaseSync, lines: ReturnType<typeof prepareLines>, shippingFee: number, code?: string) {
   const subtotal = lines.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0);
   if (!Number.isSafeInteger(subtotal)) throw new HttpError(400, 'Order value is outside the supported range.');
   const discount = resolveDiscount(db, code, lines);
   const reduction = discount?.amount ?? 0;
+  const shipping = discount?.freeShipping ? 0 : shippingFee;
   const total = subtotal - reduction + shipping;
   if (!Number.isSafeInteger(total)) throw new HttpError(400, 'Order value is outside the supported range.');
   return { subtotal, discount, reduction, shipping, total };

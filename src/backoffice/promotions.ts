@@ -33,8 +33,8 @@ const bannerInput = z.object({
 const codeInput = z.string().trim().toUpperCase().min(2).max(40).regex(/^[A-Z0-9][A-Z0-9_-]*$/)
 const discountInput = z.object({
   code: codeInput,
-  kind: z.enum(['fixed', 'percent']),
-  value: money.refine(value => value > 0),
+  kind: z.enum(['fixed', 'percent', 'free_shipping']),
+  value: money.default(0),
   active: z.boolean().default(true),
   startsAt: dateTime.nullable().default(null),
   endsAt: dateTime.nullable().default(null),
@@ -66,6 +66,8 @@ function bannerFields(row: Row) {
 function discount(db: DatabaseSync, row: Row) {
   return {
     ...rowJson(row),
+    kind: Number(row.free_shipping) === 1 ? 'free_shipping' as const : row.kind as 'fixed' | 'percent',
+    value: Number(row.free_shipping) === 1 ? 0 : Number(row.value),
     productIds: db.prepare('SELECT product_id FROM discount_products WHERE discount_id = ? ORDER BY product_id')
       .all(Number(row.id)).map(item => Number(item.product_id)),
     collectionIds: db.prepare('SELECT collection_id FROM discount_collections WHERE discount_id = ? ORDER BY collection_id')
@@ -104,8 +106,9 @@ export function resolveDiscount(db: DatabaseSync, rawCode: string | undefined, l
   }, 0)
   if (eligibleSubtotal <= 0) throw new HttpError(400, 'Discount code does not apply to this order')
   const value = Number(row.value)
-  const amount = row.kind === 'percent' ? Math.floor(eligibleSubtotal * value / 100) : Math.min(value, eligibleSubtotal)
-  return { id: Number(row.id), amount }
+  const freeShipping = rule.kind === 'free_shipping'
+  const amount = freeShipping ? 0 : row.kind === 'percent' ? Math.floor(eligibleSubtotal * value / 100) : Math.min(value, eligibleSubtotal)
+  return { id: Number(row.id), amount, freeShipping }
 }
 
 export function consumeDiscount(db: DatabaseSync, discountId: number) {
@@ -234,13 +237,17 @@ export function createPromotionRouter(db: DatabaseSync, uploadDir = process.env.
   function saveDiscount(values: z.output<typeof discountInput>, actorId: number, discountId?: number) {
     assertWindow(values.startsAt, values.endsAt)
     if (values.kind === 'percent' && values.value > 100) throw new HttpError(400, 'Percentage cannot exceed 100')
-    const args = [values.code, values.kind, values.value, Number(values.active), values.startsAt, values.endsAt, values.redemptionLimit]
+    const freeShipping = values.kind === 'free_shipping'
+    if (!freeShipping && values.value <= 0) throw new HttpError(400, 'Enter a discount value greater than zero')
+    // The original schema requires a positive item discount value. Shipping-only rules ignore it.
+    const args = [values.code, freeShipping ? 'fixed' : values.kind, freeShipping ? 1 : values.value,
+      Number(values.active), values.startsAt, values.endsAt, values.redemptionLimit, Number(freeShipping)]
     return transaction(db, () => {
       if (discountId) {
-        run(db, `UPDATE discounts SET code = ?, kind = ?, value = ?, active = ?, starts_at = ?, ends_at = ?, redemption_limit = ? WHERE id = ?`, ...args, discountId)
+        run(db, `UPDATE discounts SET code = ?, kind = ?, value = ?, active = ?, starts_at = ?, ends_at = ?, redemption_limit = ?, free_shipping = ? WHERE id = ?`, ...args, discountId)
       } else {
-        discountId = Number(run(db, `INSERT INTO discounts (code, kind, value, active, starts_at, ends_at, redemption_limit)
-          VALUES (?, ?, ?, ?, ?, ?, ?)`, ...args).lastInsertRowid)
+        discountId = Number(run(db, `INSERT INTO discounts (code, kind, value, active, starts_at, ends_at, redemption_limit, free_shipping)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, ...args).lastInsertRowid)
       }
       run(db, 'DELETE FROM discount_products WHERE discount_id = ?', discountId)
       run(db, 'DELETE FROM discount_collections WHERE discount_id = ?', discountId)
@@ -261,7 +268,7 @@ export function createPromotionRouter(db: DatabaseSync, uploadDir = process.env.
     const row = record(db, 'discounts', discountId)
     const eligibility = discount(db, row)
     const input: z.output<typeof discountInput> = {
-      code: String(row.code), kind: row.kind as 'fixed' | 'percent', value: Number(row.value), active: Boolean(row.active),
+      code: String(row.code), kind: eligibility.kind, value: eligibility.value, active: Boolean(row.active),
       startsAt: row.starts_at as string | null, endsAt: row.ends_at as string | null,
       redemptionLimit: row.redemption_limit === null ? null : Number(row.redemption_limit),
       productIds: eligibility.productIds, collectionIds: eligibility.collectionIds,
