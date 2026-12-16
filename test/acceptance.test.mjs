@@ -131,6 +131,20 @@ async function verify(origin) {
   const express = await admin(shippingPath + '/new', { method: 'PUT', body: { name: 'Express delivery', fee: 12500, active: true } });
   const expressQuote = await post(guest, '/checkout/quote', { items: checkout(first.id).items, shippingMethodId: express.id });
   assert.equal(expressQuote.shipping, 12500);
+  const shippingPromotion = await post(marketing, '/admin/discounts', {
+    code: 'FREEDELIVERY', kind: 'free_shipping', productIds: [essential.id],
+  }, { status: 201 });
+  assert.equal(shippingPromotion.kind, 'free_shipping');
+  assert.equal(shippingPromotion.value, 0);
+  const freeQuote = await post(guest, '/checkout/quote', {
+    items: checkout(first.id).items, shippingMethodId: express.id, discountCode: shippingPromotion.code,
+  });
+  assert.equal(freeQuote.shipping, 0);
+  assert.equal(freeQuote.discount, 0);
+  assert.equal(freeQuote.total, expressQuote.total - expressQuote.shipping);
+  await post(guest, '/checkout/quote', {
+    items: checkout(second.id).items, shippingMethodId: express.id, discountCode: shippingPromotion.code,
+  }, { status: 400 });
   await admin(shippingPath + '/' + express.id, { method: 'PUT', body: { name: express.name, fee: 15000, active: true } });
   await post(guest, '/orders', checkout(first.id, 1, { shippingMethodId: express.id, expectedTotal: expressQuote.total }), {
     status: 409, idempotencyKey: key(),
