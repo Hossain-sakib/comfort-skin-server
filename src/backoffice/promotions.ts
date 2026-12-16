@@ -108,7 +108,7 @@ export function resolveDiscount(db: DatabaseSync, rawCode: string | undefined, l
   const value = Number(row.value)
   const freeShipping = rule.kind === 'free_shipping'
   const amount = freeShipping ? 0 : row.kind === 'percent' ? Math.floor(eligibleSubtotal * value / 100) : Math.min(value, eligibleSubtotal)
-  return { id: Number(row.id), amount, freeShipping }
+  return { id: Number(row.id), amount, ...(freeShipping ? { freeShipping: true } : {}) }
 }
 
 export function consumeDiscount(db: DatabaseSync, discountId: number) {
