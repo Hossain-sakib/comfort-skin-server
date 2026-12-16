@@ -8,6 +8,11 @@ export const generationInput = z.object({
   colours: z.array(shortText).min(1).max(30),
   sizes: z.array(z.enum(['S', 'M', 'L', 'XL', 'XXL'])).min(1).max(12),
   packs: z.array(z.object({ packSize: z.union([z.literal(1), z.literal(3)]), price: money, quantity: z.number().int().min(0).max(10000) })).min(1).max(2),
+  openingStock: z.array(z.object({
+    colour: shortText,
+    size: z.enum(['S', 'M', 'L', 'XL', 'XXL']),
+    quantity: z.number().int().min(0).max(10000),
+  })).max(150).optional(),
   locationId: id.optional(),
   skuPrefix: sku.max(60).optional(),
   swatches: z.array(z.object({
@@ -15,14 +20,19 @@ export const generationInput = z.object({
     value: z.string().regex(/^#[0-9a-f]{6}$/i).nullish(),
     band: z.string().regex(/^#[0-9a-f]{6}$/i).nullish(),
   })).max(30).optional(),
-}).superRefine(({ colours, sizes, packs, locationId, swatches = [] }, ctx) => {
+}).superRefine(({ colours, sizes, packs, locationId, swatches = [], openingStock = [] }, ctx) => {
   if (colours.length * sizes.length * packs.length > 300) ctx.addIssue({ code: 'custom', message: 'Generate up to 300 variants at a time.' });
   if (new Set(packs.map(pack => pack.packSize)).size !== packs.length) ctx.addIssue({ code: 'custom', message: 'Select each pack type once.' });
   const selected = new Set(colours);
   if (swatches.some(({ colour }) => !selected.has(colour)) || new Set(swatches.map(({ colour }) => colour)).size !== swatches.length) {
     ctx.addIssue({ code: 'custom', path: ['swatches'], message: 'Set at most one swatch for each selected colour.' });
   }
-  if (packs.some(pack => pack.quantity > 0) && !locationId) ctx.addIssue({ code: 'custom', message: 'Choose a stock location.' });
+  const stockKeys = new Set(openingStock.map(({ colour, size }) => JSON.stringify([colour, size])));
+  if (stockKeys.size !== openingStock.length || openingStock.some(entry => !selected.has(entry.colour) || !sizes.includes(entry.size))
+      || (openingStock.length > 0 && !packs.some(pack => pack.packSize === 1))) {
+    ctx.addIssue({ code: 'custom', path: ['openingStock'], message: 'Enter one stock quantity per selected colour and size.' });
+  }
+  if ((packs.some(pack => pack.quantity > 0) || openingStock.some(entry => entry.quantity > 0)) && !locationId) ctx.addIssue({ code: 'custom', message: 'Choose a stock location.' });
 });
 
 export function fillNamedSwatch(db: DatabaseSync, productId: number, colour: string) {
@@ -47,6 +57,7 @@ export function generateVariants(db: DatabaseSync, productId: number, actorId: n
     const skuTaken = db.prepare('SELECT 1 FROM variants WHERE sku = ?');
     const prefix = input.skuPrefix ?? `CS-P${productId}`;
     let serial = 1;
+    const openingStock = new Map(input.openingStock?.map(({ colour, size, quantity }) => [JSON.stringify([colour, size]), quantity] as const));
     let created = 0;
     let skipped = 0;
     for (const colour of input.colours) for (const size of input.sizes) for (const pack of input.packs) {
@@ -55,7 +66,8 @@ export function generateVariants(db: DatabaseSync, productId: number, actorId: n
       while (skuTaken.get(sku)) sku = `${prefix}-V${serial++}`;
       const variantId = Number(run(db, 'INSERT INTO variants (product_id, sku, color, size, pack_size, price, active) VALUES (?, ?, ?, ?, ?, ?, 1)',
         productId, sku, colour, size, pack.packSize, pack.price).lastInsertRowid);
-      if (pack.quantity && input.locationId) changeStock(db, { variantId, locationId: input.locationId, onHandDelta: pack.quantity, reservedDelta: 0, reason: 'opening_stock', actorId });
+      const quantity = (pack.packSize === 1 ? openingStock.get(JSON.stringify([colour, size])) : undefined) ?? pack.quantity;
+      if (quantity && input.locationId) changeStock(db, { variantId, locationId: input.locationId, onHandDelta: quantity, reservedDelta: 0, reason: 'opening_stock', actorId });
       created++;
     }
     const swatches = input.swatches ?? [];
