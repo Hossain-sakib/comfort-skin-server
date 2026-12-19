@@ -4,13 +4,15 @@ import { changeStock } from '../commerce/stock.ts';
 import { audit, HttpError, run, transaction } from '../db.ts';
 import { id, money, record, shortText, sku } from './backoffice-utils.ts';
 
+const variantSize = shortText.max(40);
+
 export const generationInput = z.object({
   colours: z.array(shortText).min(1).max(30),
-  sizes: z.array(z.enum(['S', 'M', 'L', 'XL', 'XXL'])).min(1).max(12),
+  sizes: z.array(variantSize).min(1).max(12),
   packs: z.array(z.object({ packSize: z.union([z.literal(1), z.literal(3)]), price: money, quantity: z.number().int().min(0).max(10000) })).min(1).max(2),
   openingStock: z.array(z.object({
     colour: shortText,
-    size: z.enum(['S', 'M', 'L', 'XL', 'XXL']),
+    size: variantSize,
     quantity: z.number().int().min(0).max(10000),
   })).max(150).optional(),
   locationId: id.optional(),
@@ -21,6 +23,7 @@ export const generationInput = z.object({
     band: z.string().regex(/^#[0-9a-f]{6}$/i).nullish(),
   })).max(30).optional(),
 }).superRefine(({ colours, sizes, packs, locationId, swatches = [], openingStock = [] }, ctx) => {
+  if (new Set(sizes.map(size => size.toLowerCase())).size !== sizes.length) ctx.addIssue({ code: 'custom', path: ['sizes'], message: 'Each size must be unique.' });
   if (colours.length * sizes.length * packs.length > 300) ctx.addIssue({ code: 'custom', message: 'Generate up to 300 variants at a time.' });
   if (new Set(packs.map(pack => pack.packSize)).size !== packs.length) ctx.addIssue({ code: 'custom', message: 'Select each pack type once.' });
   const selected = new Set(colours);

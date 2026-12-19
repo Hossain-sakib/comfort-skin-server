@@ -11,7 +11,7 @@ test('generates selected variant combinations, preserving prices and stock on re
     const category = Number(db.prepare("INSERT INTO categories (name,slug) VALUES ('Trunks','trunks')").run().lastInsertRowid);
     const product = Number(db.prepare("INSERT INTO products (category_id,name,slug) VALUES (?,'Sample','sample')").run(category).lastInsertRowid);
     const location = Number(db.prepare("INSERT INTO locations (name,code) VALUES ('Main','MAIN')").run().lastInsertRowid);
-    const input = generationInput.parse({ colours: ['Navy', 'Black'], sizes: ['M','L'],
+    const input = generationInput.parse({ colours: ['Navy', 'Black'], sizes: ['M','One size'],
       openingStock: [{ colour: 'Navy', size: 'M', quantity: 9 }],
       packs: [{ packSize: 1, price: 10000, quantity: 5 }, { packSize: 3, price: 30000, quantity: 2 }], locationId: location });
 
