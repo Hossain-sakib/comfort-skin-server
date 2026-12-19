@@ -16,7 +16,11 @@ const categoryInput = z.object({
 const imageSource = z.string().max(1_000).refine(value => /^\/(?:catalog|media|api\/media)\/[\w./-]+$/.test(value) && !value.includes('..'))
 const productInput = categoryInput.extend({
   categoryId: id,
-  productType: shortText.default('underwear'),
+  productType: shortText.default('apparel'),
+  boxSizes: z.string().trim().max(40)
+    .refine(value => value === '' || value.split(',').every(size => /^(?:[2-9]|1[0-2])$/.test(size.trim())), 'Enter box sizes from 2 to 12, separated by commas.')
+    .transform(value => [...new Set(value.split(',').map(size => size.trim()).filter(Boolean))].join(','))
+    .default(''),
   active: z.boolean().default(false),
   fabric: optionalText,
   care: optionalText,

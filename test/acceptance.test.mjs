@@ -392,6 +392,20 @@ async function verify(origin) {
   assert.equal((await marketing('/admin/discounts')).find(row => row.id === discount.id).redeemed, 1);
   assert.match(await admin('/admin/reports/sales.csv', { raw: true }), new RegExp(order.code));
   console.log('PASS read-only checkout quote, scoped discount, server totals, single redemption, and sales CSV');
+
+  const productPath = '/admin/products/' + everyday.id;
+  await patch(admin, productPath, { boxSizes: '2, 4' });
+  assert.deepEqual((await guest('/products/everyday-boxer-brief')).boxSizes, [2, 4]);
+  for (const pack of [2, 4, 3]) {
+    const payload = checkout(second.id, pack, {
+      mixedPacks: [{ variantIds: Array(pack).fill(second.id), quantity: 1 }],
+    });
+    const boxOrder = await post(guest, '/orders', payload, { status: pack === 3 ? 409 : 201, idempotencyKey: key() });
+    if (pack === 3) continue;
+    assert.match(boxOrder.packingInstructions, new RegExp(pack + '-piece box'));
+    assert.equal(boxOrder.subtotal, second.price * pack);
+    await post(orders, orderPath(boxOrder.id, 'status'), { status: 'cancelled' });
+  }
 }
 
 const dataDir = await mkdtemp(join(tmpdir(), 'comfort-skin-api-'));

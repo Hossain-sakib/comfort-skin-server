@@ -29,7 +29,7 @@ const optionalField = z.string().trim().max(120).optional();
 const paymentMethod = z.enum(['cod', 'manual']);
 const discountCode = z.string().trim().max(40).transform((code) => code.toUpperCase()).optional();
 
-const mixedPacks = z.array(z.object({ variantIds: z.tuple([id, id, id]), quantity: z.number().int().min(1).max(99) })).max(33).optional();
+const mixedPacks = z.array(z.object({ variantIds: z.array(id).min(2).max(12), quantity: z.number().int().min(1).max(99) })).max(33).optional();
 
 const quoteInput = z.object({ items, discountCode, shippingMethodId: shippingMethodId.optional() });
 const orderInput = z.object({
@@ -199,18 +199,22 @@ export function placeOrder(db: DatabaseSync, options: {
     const lines = prepareLines(db, input.items, channel, allowDemo, options.priceLines);
     const remaining = new Map(lines.map((line) => [line.id, line.quantity]));
     const packingInstructions = (input.mixedPacks ?? []).map(({ variantIds, quantity }) => {
-      const pairs = variantIds.map((variantId) => {
+      const pieces = variantIds.map((variantId) => {
         const line = lines.find((candidate) => candidate.id === variantId);
         const available = remaining.get(variantId) ?? 0;
-        if (!line || line.pack_size !== 1 || available < quantity) throw new HttpError(400, 'The mixed box does not match the selected pairs.');
+        if (!line || line.pack_size !== 1 || available < quantity) throw new HttpError(400, 'The mixed box does not match the selected items.');
         remaining.set(variantId, available - quantity);
         return line;
       });
-      const [first, ...rest] = pairs;
+      const [first, ...rest] = pieces;
       if (!first || rest.some((line) => line.product_id !== first.product_id || line.size !== first.size)) {
-        throw new HttpError(400, 'Each mixed box must contain pairs of the same product and size.');
+        throw new HttpError(400, 'Each mixed box must contain items of the same product and size.');
       }
-      return `${quantity} × 3-piece box, ${first.product_name}, ${first.size} — ${pairs.map((pair) => pair.color).join(' / ')}`;
+      const product = one<{ box_sizes: string }>(db, 'SELECT box_sizes FROM products WHERE id = ?', first.product_id);
+      if (!product?.box_sizes.split(',').includes(String(pieces.length))) {
+        throw new HttpError(409, 'This box size is no longer available for the product. Update your bag before checking out.');
+      }
+      return `${quantity} × ${pieces.length}-piece box, ${first.product_name}, ${first.size} — ${pieces.map(piece => piece.color).join(' / ')}`;
     }).join('\n');
     const codeForPricing = channel === 'retail' && !options.exchangeFor ? input.discountCode : undefined;
     const delivery = options.enforceCheckoutPaymentSettings ? checkoutShippingMethod(db, settings.shippingFee, input.shippingMethodId) : undefined;

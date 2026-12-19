@@ -8,7 +8,7 @@ type Group = { id: number; slug: string; name: string; description: string };
 type ProductRow = {
   id: number; slug: string; name: string; description: string;
   category_id: number; category_name: string; category_slug: string;
-  product_type: string; fabric: string; care: string; size_guide: string;
+  box_sizes: string; product_type: string; fabric: string; care: string; size_guide: string;
   images: string; featured: number; demo: number; preview: number;
 };
 type VariantRow = {
@@ -34,6 +34,7 @@ function productView(db: DatabaseSync, product: ProductRow) {
   return {
     id: product.id, slug: product.slug, name: product.name, description: product.description,
     category: { id: product.category_id, name: product.category_name, slug: product.category_slug },
+    boxSizes: product.box_sizes.split(',').filter(Boolean).map(Number),
     type: product.product_type, productType: product.product_type, collections, images,
     material: product.fabric, fabric: product.fabric, care: product.care, sizeGuide: product.size_guide,
     featured: Boolean(product.featured), demo: Boolean(product.demo), preview, packOptions,
