@@ -212,7 +212,7 @@ export function placeOrder(db: DatabaseSync, options: {
       }
       const product = one<{ box_sizes: string }>(db, 'SELECT box_sizes FROM products WHERE id = ?', first.product_id);
       if (!product?.box_sizes.split(',').includes(String(pieces.length))) {
-        throw new HttpError(409, 'This box size is no longer available for the product. Update your bag before checking out.');
+        throw new HttpError(409, 'This box size is no longer available for the product. Update your cart before checking out.');
       }
       return `${quantity} × ${pieces.length}-piece box, ${first.product_name}, ${first.size} — ${pieces.map(piece => piece.color).join(' / ')}`;
     }).join('\n');
