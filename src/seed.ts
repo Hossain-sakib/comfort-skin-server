@@ -9,12 +9,12 @@ import type { Role } from './types.ts';
 const styles = [
   {
     slug: 'essential-trunk', prefix: 'CS-ET', name: 'Essential Trunk',
-    type: 'trunk', media: 'essential', cut: 'short leg', price: 59000, pack: 149000, featured: 1,
+    type: 'trunk', media: 'essential', price: 59000, pack: 149000, featured: 1,
     description: 'A short-leg trunk with a smooth waistband and flat seams. Designed as an everyday first layer.',
   },
   {
     slug: 'everyday-boxer-brief', prefix: 'CS-EB', name: 'Everyday Boxer Brief',
-    type: 'boxer-brief', media: 'everyday', cut: 'longer leg', price: 69000, pack: 169000, featured: 1,
+    type: 'boxer-brief', media: 'everyday', price: 69000, pack: 169000, featured: 1,
     description: 'A longer-leg boxer brief with a soft branded waistband and a contoured front. An easy fit under everyday clothes.',
   },
 ] as const;
