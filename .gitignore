@@ -1,5 +1,6 @@
 node_modules/
 dist/
+/storefront/
 data/
 .env
 .env.*
