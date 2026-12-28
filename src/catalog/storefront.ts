@@ -13,7 +13,7 @@ const home = {
 };
 const pages: Record<string, { title: string; description: string }> = {
   '/': home,
-  '/shop': { title: 'Shop Men’s Trunks | Comfort Skin Bangladesh', description: 'Browse export-quality men’s trunks. Filter by brand, colour and pack size.' },
+  '/shop': { title: 'Shop Men’s Trunks | Comfort Skin Bangladesh', description: 'Browse export-quality men’s trunks. Browse by category and brand.' },
   '/size-guide': { title: 'Men’s Trunk Size Guide | Comfort Skin', description: 'Measure your waist and find the right fit for your Comfort Skin order.' },
   '/wholesale': { title: 'Wholesale Men’s Trunks | Comfort Skin Bangladesh', description: 'Apply for trade pricing and request quotes on men’s trunks by size and SKU.' },
   '/privacy': { title: 'Privacy Policy | Comfort Skin', description: 'How Comfort Skin uses account, order and delivery information.' },
@@ -56,7 +56,7 @@ function breadcrumbs(items: Array<[name: string, path: string]>) {
 }
 
 function productData(product: NonNullable<ReturnType<typeof findPublicProduct>>, path: string, description: string, image: string) {
-  const variants = product.variants.filter(variant => variant.pack === 1);
+  const variants = product.variants.filter(variant => variant.pack === (product.slug === 'boxer' ? 3 : 1));
   const lowestPrice = Math.min(...variants.map(variant => variant.price));
   const matching = variants.filter(variant => variant.price === lowestPrice);
   const brand = ['Jockey', 'Tommy Hilfiger', 'Calvin Klein'].find(name => product.name.toLowerCase().startsWith(name.toLowerCase() + ' '));
@@ -87,7 +87,7 @@ function getMetadata(db: DatabaseSync, path: string, production: boolean): Metad
     if (route === 'products') {
       const product = findPublicProduct(db, slug, !production);
       if (product) {
-        const description = product.description || `Explore colours, sizes and pack options for ${product.name} in Bangladesh.`;
+        const description = product.description || `Explore colours and sizes for ${product.name} in Bangladesh.`;
         const productImage = publicPhoto(product.images[0]?.url, image);
         return {
           title: `${product.name} | Comfort Skin`, description, image: productImage,

@@ -12,21 +12,21 @@ type ProductRow = {
   images: string; featured: number; demo: number; preview: number;
 };
 type VariantRow = {
-  id: number; sku: string; color: string; size: string;
+  id: number; sku: string; brand: string; color: string; size: string;
   pack_size: number; price: number; availability: number; swatch_body: string | null; swatch_band: string | null;
 };
 
 function productView(db: DatabaseSync, product: ProductRow) {
-  const variants = all<VariantRow>(db, `SELECT v.id, v.sku, v.color, v.size, v.pack_size, v.price, ps.swatch_body, ps.swatch_band,
+  const variants = all<VariantRow>(db, `SELECT v.id, v.sku, v.brand, v.color, v.size, v.pack_size, v.price, ps.swatch_body, ps.swatch_band,
       COALESCE(SUM(CASE WHEN l.active = 1 THEN s.on_hand - s.reserved ELSE 0 END), 0) AS availability
     FROM variants v LEFT JOIN product_swatches ps ON ps.product_id = v.product_id AND ps.color = v.color LEFT JOIN stock s ON s.variant_id = v.id LEFT JOIN locations l ON l.id = s.location_id
     WHERE v.product_id = ? AND v.active = 1 GROUP BY v.id ORDER BY v.id`, product.id);
   const collections = all<Group>(db, `SELECT c.id, c.slug, c.name, c.description FROM collections c
       JOIN product_collections pc ON pc.collection_id = c.id WHERE c.active = 1 AND pc.product_id = ? ORDER BY c.name`, product.id);
-  const images = (JSON.parse(product.images) as (string | { src?: string; url?: string; alt?: string; kind?: 'product' | 'packaging'; color?: string; colors?: string[] })[]).map((entry) => {
+  const images = (JSON.parse(product.images) as (string | { src?: string; url?: string; alt?: string; kind?: 'product' | 'packaging'; color?: string; colors?: string[]; brand?: string })[]).map((entry) => {
     const src = typeof entry === 'string' ? entry : entry.src ?? entry.url ?? '';
     return { src, url: src, alt: typeof entry === 'string' ? product.name : entry.alt || product.name,
-      ...(typeof entry === 'string' ? {} : { kind: entry.kind, color: entry.color, colors: entry.colors }) };
+      ...(typeof entry === 'string' ? {} : { kind: entry.kind, color: entry.color, colors: entry.colors, brand: entry.brand }) };
   }).filter((entry) => entry.src);
   const preview = Boolean(product.preview && variants.length === 0);
   const packOptions = preview ? all<{ pack: number; price: number }>(db, `SELECT pack_size AS pack, MIN(price) AS price FROM variants
@@ -39,7 +39,7 @@ function productView(db: DatabaseSync, product: ProductRow) {
     material: product.fabric, fabric: product.fabric, care: product.care, sizeGuide: product.size_guide,
     featured: Boolean(product.featured), demo: Boolean(product.demo), preview, packOptions,
     variants: variants.map((variant) => ({
-      id: variant.id, sku: variant.sku, color: variant.color, size: variant.size,
+      id: variant.id, sku: variant.sku, brand: variant.brand, color: variant.color, size: variant.size,
       pack: variant.pack_size, packSize: variant.pack_size, price: variant.price, availability: variant.availability, swatchBody: variant.swatch_body, swatchBand: variant.swatch_band,
     })),
   };
@@ -83,7 +83,7 @@ export function createCatalogRouter(db: DatabaseSync, includeDemoProducts: boole
     const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase().slice(0, 100) : '';
     const products = all<ProductRow>(db, publicProductQuery(includeDemoProducts) + ' ORDER BY p.featured DESC, p.id').map((row) => productView(db, row));
     res.json(query ? products.filter((product) => [product.name, product.description, product.type, product.category.name,
-      ...product.collections.map((collection) => collection.name), ...product.variants.flatMap((variant) => [variant.color, variant.sku])]
+      ...product.collections.map((collection) => collection.name), ...product.variants.flatMap((variant) => [variant.brand, variant.color, variant.sku])]
       .some((value) => value.toLowerCase().includes(query))).slice(0, 8) : products);
   });
   router.get('/products/:slug', (req, res) => {

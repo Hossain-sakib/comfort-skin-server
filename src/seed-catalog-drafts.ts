@@ -168,6 +168,7 @@ function allocateOpeningSizes(db: DatabaseSync, productId: number, actorId?: num
 
 export function groupCatalogTrunks(db: DatabaseSync, releaseGallery: LaunchGallery = {}) {
   return transaction(db, () => {
+    if (one(db, "SELECT 1 FROM products WHERE slug = 'boxer'")) return { created: 0, grouped: 0, published: 0, allocated: 0 };
     seedCatalogDrafts(db);
     const categoryId = draftGroupId(db, 'categories', 'mens-trunks', 'Men’s Trunks');
     let created = 0;
@@ -245,6 +246,7 @@ export function groupCatalogTrunks(db: DatabaseSync, releaseGallery: LaunchGalle
 /** Returns previously split waistband listings to their original brand listing. */
 export function consolidateBrandCatalog(db: DatabaseSync, releaseGallery: LaunchGallery = {}) {
   return transaction(db, () => {
+    if (one(db, "SELECT 1 FROM products WHERE slug = 'boxer'")) return 0;
     let combined = 0;
     for (const brand of brands) {
       const family = brand.slug + '-trunks';

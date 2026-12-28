@@ -25,7 +25,7 @@ const productInput = categoryInput.extend({
   fabric: optionalText,
   care: optionalText,
   sizeGuide: z.string().max(4_000).default(''),
-  images: z.array(z.object({ src: imageSource, alt: shortText, kind: z.enum(['product', 'packaging']).optional(), color: z.string().trim().max(160).optional(), colors: z.array(shortText).optional() })).max(200).default([]),
+  images: z.array(z.object({ src: imageSource, alt: shortText, kind: z.enum(['product', 'packaging']).optional(), color: z.string().trim().max(160).nullable().optional(), brand: z.string().trim().max(160).optional(), colors: z.array(shortText).optional() })).max(200).default([]),
   featured: z.boolean().default(false),
   demo: z.boolean().default(false),
   collectionIds: z.array(id).max(30).default([]),
@@ -33,7 +33,7 @@ const productInput = categoryInput.extend({
 const productWithVariantSetup = productInput.extend({ variantSetup: generationInput.optional() })
 const hexSwatch = z.string().trim().regex(/^#[0-9a-f]{6}$/i, 'Use a six-digit hex colour.').nullable().optional()
 const variantInput = z.object({
-  productId: id, sku, color: shortText, size: shortText, swatchBody: hexSwatch, swatchBand: hexSwatch,
+  productId: id, sku, color: shortText, brand: optionalText, size: shortText, swatchBody: hexSwatch, swatchBand: hexSwatch,
   packSize: quantity.default(1), price: money, active: z.boolean().default(true),
 })
 const locationInput = z.object({
@@ -194,6 +194,9 @@ export function createBackofficeRouter(db: DatabaseSync) {
       return transaction(db, () => {
         const existing = entityId ? record(db, table, entityId) : null
         const { collectionIds, swatchBody, swatchBand, variantSetup, ...values } = data
+        if (table === 'products' && existing?.slug === 'boxer' && values.slug && values.slug !== 'boxer') {
+          throw new HttpError(409, 'The Boxer product URL is fixed.')
+        }
         if (table === 'products' && entityId && values.active && db.prepare('SELECT 1 FROM catalog_group_members WHERE source_product_id = ?').get(entityId)) {
           throw new HttpError(409, 'This colourway belongs to a grouped product. Publish the grouped product instead.')
         }
@@ -205,6 +208,19 @@ export function createBackofficeRouter(db: DatabaseSync) {
         }
         if (table === 'variants' && Boolean(values.active ?? existing?.active) && (values.size ?? existing?.size) === unassignedCatalogSize) {
           throw new HttpError(409, 'Enter the actual size before activating this SKU')
+        }
+        if (table === 'variants') {
+          const product = record(db, 'products', Number(values.productId ?? existing?.product_id))
+          if (product.slug === 'boxer') {
+            values.packSize = 3
+            values.price = 49_900
+            const brand = String(values.brand ?? existing?.brand ?? '').trim()
+            if (!brand) throw new HttpError(400, 'Enter a brand for this boxer option.')
+            const color = String(values.color ?? existing?.color ?? '').replace(/^.*? · /, '')
+            if (!color) throw new HttpError(400, 'Enter a colour for this boxer option.')
+            values.color = `${brand} · ${color}`
+            values.brand = brand
+          }
         }
         const saved = saveRecord(db, table, values, entityId)
         if (table === 'products' && Array.isArray(collectionIds)) {
@@ -237,7 +253,8 @@ export function createBackofficeRouter(db: DatabaseSync) {
         const productId = id.parse(req.query.productId)
         return res.json(db.prepare('SELECT * FROM variants WHERE product_id = ? ORDER BY id DESC').all(productId).map(output))
       }
-      const visible = table === 'products' ? ' WHERE id NOT IN (SELECT source_product_id FROM catalog_group_members)' : ''
+      const visible = table === 'products' ? ' WHERE id NOT IN (SELECT source_product_id FROM catalog_group_members)'
+        : table === 'variants' ? ' WHERE product_id NOT IN (SELECT source_product_id FROM catalog_group_members)' : ''
       res.json(db.prepare(`SELECT * FROM ${table}${visible} ORDER BY id DESC`).all().map(output))
     })
     router.get(`/admin/${route}/:id`, read, (req, res) => {

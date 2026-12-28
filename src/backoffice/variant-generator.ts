@@ -48,7 +48,8 @@ export function fillNamedSwatch(db: DatabaseSync, productId: number, colour: str
 
 export function generateVariants(db: DatabaseSync, productId: number, actorId: number, input: z.infer<typeof generationInput>) {
   return transaction(db, () => {
-    record(db, 'products', productId);
+    const product = record(db, 'products', productId);
+    if (product.slug === 'boxer') throw new HttpError(409, 'Add a brand option from the Boxer product editor.');
     if (db.prepare('SELECT 1 FROM catalog_group_members WHERE source_product_id = ?').get(productId)) {
       throw new HttpError(409, 'Add variants on the grouped product.');
     }
