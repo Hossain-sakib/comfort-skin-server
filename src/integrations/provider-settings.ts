@@ -3,7 +3,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
 import { z } from 'zod';
 import { requireRoles } from '../auth/auth.ts';
-import { all, audit, HttpError, run, transaction } from '../db.ts';
+import { all, audit, HttpError, one, run, transaction } from '../db.ts';
+import { createProviderKey, providerKeyFile, readProviderKey } from './provider-key.ts';
 
 const providers = [
   { id: 'sslcommerz', name: 'SSLCOMMERZ', category: 'payment' },
@@ -43,17 +44,41 @@ function sealCredentials(secret: string, provider: string, mode: Mode, credentia
   return ['v1', nonce.toString('base64url'), cipher.getAuthTag().toString('base64url'), ciphertext.toString('base64url')].join('.');
 }
 
-export function createProviderSettingsRouter(db: DatabaseSync, secret?: string) {
+export function createProviderSettingsRouter(db: DatabaseSync, configuredSecret?: string, databasePath?: string) {
   const router = Router();
   const administrator = requireRoles('admin');
   const path = '/admin/provider-connections';
+  const keyFile = providerKeyFile(databasePath);
+
+  function storageKey() {
+    return (keyFile ? readProviderKey(keyFile) : undefined) ?? configuredSecret;
+  }
+
+  function isStorageReady(hasSavedCredentials: boolean) {
+    try {
+      return Boolean(storageKey() || (keyFile && !hasSavedCredentials));
+    } catch {
+      return false;
+    }
+  }
+
+  function keyForSave() {
+    try {
+      const existing = storageKey();
+      if (existing) return existing;
+      if (keyFile && !one(db, 'SELECT 1 FROM provider_connections LIMIT 1')) return createProviderKey(keyFile);
+    } catch {
+      throw new HttpError(503, 'Secure credential storage could not be opened. Contact the site administrator.');
+    }
+    throw new HttpError(409, 'The credential encryption key is unavailable. Restore the server key before saving credentials.');
+  }
 
   router.get(path, administrator, (_req, res) => {
     res.set('Cache-Control', 'no-store');
     const saved = new Map(all<{ provider: string; mode: Mode }>(db,
       'SELECT provider, mode FROM provider_connections').map(row => [row.provider, row.mode]));
     res.json({
-      storageReady: Boolean(secret),
+      storageReady: isStorageReady(saved.size > 0),
       providers: providers.map(provider => ({
         ...provider,
         mode: saved.get(provider.id) ?? null,
@@ -63,10 +88,10 @@ export function createProviderSettingsRouter(db: DatabaseSync, secret?: string) 
   });
 
   router.put(path + '/:provider', administrator, (req, res) => {
-    if (!secret) throw new HttpError(409, 'Configure provider credential storage before saving credentials.');
     const provider = providerId(req.params.provider);
     const { mode, credentials } = credentialsInput.parse(req.body);
     transaction(db, () => {
+      const secret = keyForSave();
       run(db, `INSERT INTO provider_connections (provider, mode, encrypted_credentials) VALUES (?, ?, ?)
         ON CONFLICT(provider) DO UPDATE SET mode = excluded.mode, encrypted_credentials = excluded.encrypted_credentials`,
         provider, mode, sealCredentials(secret, provider, mode, credentials));

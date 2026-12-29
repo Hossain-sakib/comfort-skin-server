@@ -101,6 +101,9 @@ Generate the OTP secret with `node -e "console.log(require('node:crypto').random
 
 ## Operations
 
+Provider credentials can be added, updated and removed in Dashboard → Payment methods or Shipping methods. For a file-backed deployment, the first dashboard save creates a private `<database-path>.provider-key` beside the SQLite database if no provider secret was configured. Keep this file or the existing `PROVIDER_CREDENTIALS_SECRET` with secure server backups. Dashboard credentials are stored encrypted and are never returned by the API. An API adapter is required for automatic payment processing or courier booking.
+
+
 - Reserve stock when retail and wholesale orders are placed. Shipment issues the reservation. Eligible cancellation and expiry release it. Returns require an explicit restock decision and use the same movement ledger.
 - Order fulfillment and payment statuses are separate. Cash on delivery requires delivery before collection can be recorded. Record manual payment before shipping. Finance can record full or partial refunds and export reconciliation data.
 - Live mobile payment providers are disabled. To add bKash, Nagad, or Rocket, extend the payment-provider interface in `src/commerce/orders.ts` and add the provider's verified callback handler. Validate the provider's signature against the raw request, verify the order, currency and amount, persist each provider event ID uniquely, and reconcile in the same transaction as payment state. Configure provider credentials on the host.
