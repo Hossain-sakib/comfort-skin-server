@@ -24,6 +24,8 @@ const productInput = categoryInput.extend({
   active: z.boolean().default(false),
   fabric: optionalText,
   care: optionalText,
+  highlights: z.string().trim().max(2_000).default(''),
+  fitNotes: optionalText,
   sizeGuide: z.string().max(4_000).default(''),
   images: z.array(z.object({ src: imageSource, alt: shortText, kind: z.enum(['product', 'packaging']).optional(), color: z.string().trim().max(160).nullable().optional(), brand: z.string().trim().max(160).optional(), colors: z.array(shortText).optional() })).max(200).default([]),
   featured: z.boolean().default(false),
