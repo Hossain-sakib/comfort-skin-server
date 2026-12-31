@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { extname, join } from 'node:path';
+import { extname, join, relative } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import express, { Router } from 'express';
 import { all, one } from '../db.ts';
@@ -120,7 +120,15 @@ export function createStorefrontRouter(db: DatabaseSync, directory: string, prod
       ...collections.map(({ slug }) => `/collections/${encodeURIComponent(slug)}`)] : [];
     res.type('application/xml').send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${paths.map((path) => `<url><loc>${encode(origin + path)}</loc></url>`).join('')}</urlset>`);
   });
-  router.use(express.static(directory, { index: false }));
+  router.use(express.static(directory, {
+    index: false,
+    setHeaders(response, filePath) {
+      const asset = relative(directory, filePath).replaceAll('\\', '/');
+      if (production && /^assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/.test(asset)) {
+        response.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      }
+    },
+  }));
   router.get('/{*path}', (req, res, next) => {
     if (extname(req.path) || !req.accepts('html')) return next();
     if (!template.includes('<!-- page-metadata -->')) return res.type('html').send(template);

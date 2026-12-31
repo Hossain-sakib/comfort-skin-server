@@ -15,10 +15,17 @@ function matchesColour(photo: Photo, color: string) {
   return typeof photo !== 'string' && photo.kind !== 'packaging' && photo.color === color;
 }
 
-export function variantPhoto(db: DatabaseSync, productId: number, color: string) {
+export function variantPhotos(db: DatabaseSync, productId: number) {
   const product = one<Gallery>(db, 'SELECT images FROM products WHERE id = ?', productId);
-  const photo = product && (JSON.parse(product.images) as Photo[]).find(entry => matchesColour(entry, color));
-  return typeof photo === 'object' && photo ? photo.src ?? photo.url ?? null : null;
+  const photos = new Map<string, string>();
+  if (!product) return photos;
+
+  for (const entry of JSON.parse(product.images) as Photo[]) {
+    if (typeof entry === 'string' || !entry.color || !matchesColour(entry, entry.color)) continue;
+    const source = entry.src ?? entry.url;
+    if (source && !photos.has(entry.color)) photos.set(entry.color, source);
+  }
+  return photos;
 }
 
 export function saveVariantPhoto(db: DatabaseSync, productId: number, color: string, brand: string, source: string | null) {

@@ -19,6 +19,9 @@ test('production renders catalog metadata and a sitemap for published pages', as
   let server;
   try {
     await writeFile(join(directory, 'index.html'), '<!doctype html><head><title>Store</title><meta name="description" content="Store"><!-- page-metadata --></head><div id="root"></div>');
+    await mkdir(join(directory, 'assets'));
+    await writeFile(join(directory, 'assets', 'index-AbCd0123.js'), script);
+    await writeFile(join(directory, 'assets', 'config.js'), script);
     migrate(db);
     assert.equal(publishCatalogPreview(db).published, 26);
     const config = getConfig({ NODE_ENV: 'production', STOREFRONT_DIR: directory });
@@ -30,6 +33,9 @@ test('production renders catalog metadata and a sitemap for published pages', as
     assert.match(shopResponse.headers.get('content-security-policy'), /frame-ancestors 'none'/);
     assert.equal(shopResponse.headers.get('strict-transport-security'), 'max-age=31536000');
     assert.equal(shopResponse.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(shopResponse.headers.get('cache-control'), 'no-cache');
+    assert.equal((await request('/assets/index-AbCd0123.js')).headers.get('cache-control'), 'public, max-age=31536000, immutable');
+    assert.doesNotMatch((await request('/assets/config.js')).headers.get('cache-control'), /immutable/);
     const shop = await shopResponse.text();
     assert.match(shop, /<link rel="canonical" href="https:\/\/comfortskinbd.com\/shop">/);
     const slug = 'jockey-trunks-navy-tonal';

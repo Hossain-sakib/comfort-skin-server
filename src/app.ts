@@ -38,7 +38,7 @@ const handleError: ErrorRequestHandler = (error, _req, res, next) => {
     res.status(413).json({ error: 'This request exceeds the allowed size.' });
     return;
   }
-  console.error('Unexpected API error', error);
+  console.error('Unexpected API error', { method: _req.method });
   res.status(500).json({ error: 'An unexpected error occurred.' });
 };
 

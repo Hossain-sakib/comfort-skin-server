@@ -1,4 +1,4 @@
-import { saveVariantPhoto, variantPhoto } from '../catalog/variant-photo.ts'
+import { saveVariantPhoto, variantPhotos } from '../catalog/variant-photo.ts'
 import { fillNamedSwatch, generateVariants, generationInput } from './variant-generator.ts'
 import { Router } from 'express'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
@@ -189,7 +189,7 @@ export function createBackofficeRouter(db: DatabaseSync) {
       if (table === 'products') return productDetails(db, row)
       if (table === 'variants') {
         const swatch = db.prepare('SELECT swatch_body, swatch_band FROM product_swatches WHERE product_id = ? AND color = ?').get(Number(row.product_id), String(row.color))
-        return { ...rowJson(row), image: variantPhoto(db, Number(row.product_id), String(row.color)), ...(swatch ? rowJson(swatch) : {}) }
+        return { ...rowJson(row), image: variantPhotos(db, Number(row.product_id)).get(String(row.color)) ?? null, ...(swatch ? rowJson(swatch) : {}) }
       }
       return rowJson(row)
     }
@@ -257,12 +257,26 @@ export function createBackofficeRouter(db: DatabaseSync) {
       })
     }
     router.get(`/admin/${route}`, read, (req, res) => {
-      if (table === 'variants' && req.query.productId !== undefined) {
-        const productId = id.parse(req.query.productId)
-        return res.json(db.prepare('SELECT * FROM variants WHERE product_id = ? ORDER BY id DESC').all(productId).map(output))
+      if (table === 'variants') {
+        const productId = req.query.productId === undefined ? null : id.parse(req.query.productId)
+        const rows = db.prepare(`SELECT v.*, ps.product_id AS swatch_product_id, ps.swatch_body, ps.swatch_band
+          FROM variants v LEFT JOIN product_swatches ps ON ps.product_id = v.product_id AND ps.color = v.color
+          WHERE ${productId === null ? 'v.product_id NOT IN (SELECT source_product_id FROM catalog_group_members)' : 'v.product_id = ?'}
+          ORDER BY v.id DESC`).all(...(productId === null ? [] : [productId]))
+        const photosByProduct = new Map<number, Map<string, string>>()
+        return res.json(rows.map(row => {
+          const id = Number(row.product_id)
+          let photos = photosByProduct.get(id)
+          if (!photos) {
+            photos = variantPhotos(db, id)
+            photosByProduct.set(id, photos)
+          }
+          const { swatch_product_id, swatch_body, swatch_band, ...variant } = row
+          return { ...rowJson(variant), image: photos.get(String(row.color)) ?? null,
+            ...(swatch_product_id === null ? {} : { swatchBody: swatch_body, swatchBand: swatch_band }) }
+        }))
       }
-      const visible = table === 'products' ? ' WHERE id NOT IN (SELECT source_product_id FROM catalog_group_members)'
-        : table === 'variants' ? ' WHERE product_id NOT IN (SELECT source_product_id FROM catalog_group_members)' : ''
+      const visible = table === 'products' ? ' WHERE id NOT IN (SELECT source_product_id FROM catalog_group_members)' : ''
       res.json(db.prepare(`SELECT * FROM ${table}${visible} ORDER BY id DESC`).all().map(output))
     })
     router.get(`/admin/${route}/:id`, read, (req, res) => {
