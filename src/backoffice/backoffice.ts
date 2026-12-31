@@ -1,3 +1,4 @@
+import { saveVariantPhoto, variantPhoto } from '../catalog/variant-photo.ts'
 import { fillNamedSwatch, generateVariants, generationInput } from './variant-generator.ts'
 import { Router } from 'express'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
@@ -36,7 +37,7 @@ const productWithVariantSetup = productInput.extend({ variantSetup: generationIn
 const hexSwatch = z.string().trim().regex(/^#[0-9a-f]{6}$/i, 'Use a six-digit hex colour.').nullable().optional()
 const variantInput = z.object({
   productId: id, sku, color: shortText, brand: optionalText, size: shortText, swatchBody: hexSwatch, swatchBand: hexSwatch,
-  packSize: quantity.default(1), price: money, active: z.boolean().default(true),
+  packSize: quantity.default(1), image: imageSource.nullable().optional(), price: money, active: z.boolean().default(true),
 })
 const locationInput = z.object({
   code: sku, name: shortText, lowStockThreshold: z.number().int().min(0).max(10_000).default(5),
@@ -188,14 +189,14 @@ export function createBackofficeRouter(db: DatabaseSync) {
       if (table === 'products') return productDetails(db, row)
       if (table === 'variants') {
         const swatch = db.prepare('SELECT swatch_body, swatch_band FROM product_swatches WHERE product_id = ? AND color = ?').get(Number(row.product_id), String(row.color))
-        return { ...rowJson(row), ...(swatch ? rowJson(swatch) : {}) }
+        return { ...rowJson(row), image: variantPhoto(db, Number(row.product_id), String(row.color)), ...(swatch ? rowJson(swatch) : {}) }
       }
       return rowJson(row)
     }
     function save(data: Record<string, unknown>, actorId: number, entityId?: number) {
       return transaction(db, () => {
         const existing = entityId ? record(db, table, entityId) : null
-        const { collectionIds, swatchBody, swatchBand, variantSetup, ...values } = data
+        const { collectionIds, swatchBody, swatchBand, variantSetup, image, ...values } = data
         if (table === 'products' && existing?.slug === 'boxer' && values.slug && values.slug !== 'boxer') {
           throw new HttpError(409, 'The Boxer product URL is fixed.')
         }
@@ -245,7 +246,12 @@ export function createBackofficeRouter(db: DatabaseSync) {
           (swatchBand === undefined ? current?.swatch_band ?? null : swatchBand) as string | null)
         }
         const savedRow = record(db, table, saved)
-        if (table === 'variants') fillNamedSwatch(db, Number(savedRow.product_id), String(savedRow.color))
+        if (table === 'variants') {
+          const productId = Number(savedRow.product_id)
+          const color = String(savedRow.color)
+          fillNamedSwatch(db, productId, color)
+          if (typeof image === 'string' || image === null) saveVariantPhoto(db, productId, color, String(savedRow.brand), image)
+        }
         audit(db, { actorId, action: entityId ? 'update' : 'create', entity: route, entityId: saved, details: data })
         return output(savedRow)
       })
