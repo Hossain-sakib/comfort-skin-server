@@ -244,7 +244,7 @@ export function groupCatalogTrunks(db: DatabaseSync, releaseGallery: LaunchGalle
 }
 
 /** Returns previously split waistband listings to their original brand listing. */
-export function consolidateBrandCatalog(db: DatabaseSync, releaseGallery: LaunchGallery = {}) {
+function consolidateBrandCatalog(db: DatabaseSync, releaseGallery: LaunchGallery = {}) {
   return transaction(db, () => {
     if (one(db, "SELECT 1 FROM products WHERE slug = 'boxer'")) return 0;
     let combined = 0;

@@ -1,5 +1,4 @@
-export const roles = ['customer', 'admin', 'inventory', 'orders', 'finance', 'marketing'] as const;
-export type Role = typeof roles[number];
+export type Role = 'customer' | 'admin' | 'inventory' | 'orders' | 'finance' | 'marketing';
 
 export interface User {
   id: number;

@@ -15,8 +15,6 @@ import { changeStock, expireReservations, finishReservation, reserveLine, verify
 import { consumeDiscount, resolveDiscount } from '../backoffice/promotions.ts';
 import type { User } from '../types.ts';
 
-export { changeStock, expireReservations };
-
 const id = z.coerce.number().safe().int().positive();
 const amount = z.number().safe().int().min(0);
 const email = z.union([emailContact, z.literal('')]).default('');
@@ -68,15 +66,6 @@ interface VariantPrice {
   id: number; product_id: number; product_name: string; sku: string; color: string; size: string; pack_size: number; price: number;
 }
 type OrderSettings = Pick<Config, 'shippingFee' | 'reservationMinutes'> & Partial<Pick<Config, 'environment'>>;
-
-/** Providers initialize local state; live callbacks are not enabled. */
-export interface PaymentProvider {
-  initialState(total: number): PaymentStatus;
-}
-const awaitingCollection: PaymentProvider = {
-  initialState: (total) => total === 0 ? 'paid' : 'pending',
-};
-const paymentProviders: Record<PaymentMethod, PaymentProvider> = { cod: awaitingCollection, manual: awaitingCollection };
 
 function sha(value: string) {
   return createHash('sha256').update(value).digest('hex');
@@ -230,7 +219,7 @@ export function placeOrder(db: DatabaseSync, options: {
     const insert = run(db, `INSERT INTO orders (code, customer_id, customer_name, email, phone, address, channel, payment_method,
       payment_status, subtotal, discount, shipping, total, discount_code, expires_at, packing_instructions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     code, customerId, input.customer.name, input.customer.email, input.customer.phone, JSON.stringify(input.address), channel,
-    input.paymentMethod, paymentProviders[input.paymentMethod].initialState(total), subtotal, reduction, shipping, total, discount ? input.discountCode ?? null : null, expiry, packingInstructions);
+    input.paymentMethod, total === 0 ? 'paid' : 'pending', subtotal, reduction, shipping, total, discount ? input.discountCode ?? null : null, expiry, packingInstructions);
     const orderId = Number(insert.lastInsertRowid);
     if (delivery) run(db, 'UPDATE orders SET shipping_method = ? WHERE id = ?', delivery.name, orderId);
     if (input.manualProvider) {
@@ -257,7 +246,7 @@ const transitionInput = z.object({
   carrier: optionalField,
 });
 
-export function transitionOrder(db: DatabaseSync, orderId: number, input: z.infer<typeof transitionInput>, actor: User) {
+function transitionOrder(db: DatabaseSync, orderId: number, input: z.infer<typeof transitionInput>, actor: User) {
   expireReservations(db);
   return transaction(db, () => {
     const order = orderRow(db, orderId);
@@ -286,7 +275,7 @@ const paymentInput = z.object({
   kind: z.enum(['collect', 'refund']), amount: amount.optional(), reference: field,
 });
 
-export function recordPayment(db: DatabaseSync, orderId: number, input: z.infer<typeof paymentInput>, key: string | undefined, actor: User) {
+function recordPayment(db: DatabaseSync, orderId: number, input: z.infer<typeof paymentInput>, key: string | undefined, actor: User) {
   const eventKey = 'payment:' + sha(`${orderId}:${validatedKey(key)}`);
   return transaction(db, () => {
     const order = orderRow(db, orderId);
@@ -354,7 +343,7 @@ function restockReturnedLine(db: DatabaseSync, orderId: number, returnId: number
   if (remaining) throw new HttpError(409, 'Some items have already been returned or were not shipped.');
 }
 
-export function recordReturn(db: DatabaseSync, orderId: number, input: z.infer<typeof returnInput>, key: string | undefined, actor: User,
+function recordReturn(db: DatabaseSync, orderId: number, input: z.infer<typeof returnInput>, key: string | undefined, actor: User,
   settings: OrderSettings) {
   const eventKey = 'return:' + sha(`${orderId}:${validatedKey(key)}`);
   const requestHash = sha(JSON.stringify(input));

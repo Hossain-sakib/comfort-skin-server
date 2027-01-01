@@ -10,7 +10,7 @@ const dhakaOffsetMs = 6 * 3_600_000;
 const periodInput = z.enum(['7', '30', '90']).default('30').transform(value => Number(value) as 7 | 30 | 90);
 type Period = z.output<typeof periodInput>;
 
-export interface SalesDay {
+interface SalesDay {
   date: string;
   orders: number;
   bookedSales: number;
