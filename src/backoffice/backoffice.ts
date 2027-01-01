@@ -58,6 +58,7 @@ const receiptInput = z.object({
 const adjustmentInput = z.object({
   variantId: id, locationId: id,
   delta: z.number().int().min(-10_000).max(10_000).refine(value => value !== 0),
+  expectedOnHand: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   reason: shortText,
 })
 const roles = ['admin', 'inventory', 'orders', 'finance', 'marketing', 'customer'] as const
@@ -441,6 +442,12 @@ export function createBackofficeRouter(db: DatabaseSync) {
       }
       if (!record(db, 'locations', input.locationId).active) throw new HttpError(409, 'Stock location is inactive')
       record(db, 'variants', input.variantId)
+      if (input.expectedOnHand !== undefined) {
+        const balance = db.prepare('SELECT on_hand FROM stock WHERE variant_id = ? AND location_id = ?').get(input.variantId, input.locationId)
+        if (Number(balance?.on_hand ?? 0) !== input.expectedOnHand) {
+          throw new HttpError(409, 'Stock changed since this row was loaded. Refresh inventory and try again.')
+        }
+      }
       changeStock(db, { actorId, variantId: input.variantId, locationId: input.locationId, onHandDelta: input.delta, reservedDelta: 0, reason: input.reason })
       const movement = db.prepare('SELECT * FROM stock_movements WHERE variant_id = ? AND location_id = ? ORDER BY id DESC LIMIT 1')
         .get(input.variantId, input.locationId)
