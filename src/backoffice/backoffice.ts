@@ -1,3 +1,4 @@
+import { imageSource, productInformation, productInformationInput } from '../catalog/product-information.ts'
 import { saveVariantPhoto, variantPhotos } from '../catalog/variant-photo.ts'
 import { fillNamedSwatch, generateVariants, generationInput } from './variant-generator.ts'
 import { Router } from 'express'
@@ -14,9 +15,9 @@ import type { Row } from './backoffice-utils.ts'
 const categoryInput = z.object({
   name: shortText, slug, description: optionalText, active: z.boolean().default(true),
 })
-const imageSource = z.string().max(1_000).refine(value => /^\/(?:catalog|media|api\/media)\/[\w./-]+$/.test(value) && !value.includes('..'))
 const productInput = categoryInput.extend({
   categoryId: id,
+  information: productInformationInput.optional(),
   productType: shortText.default('apparel'),
   boxSizes: z.string().trim().max(40)
     .refine(value => value === '' || value.split(',').every(size => /^(?:[2-9]|1[0-2])$/.test(size.trim())), 'Enter box sizes from 2 to 12, separated by commas.')
@@ -78,6 +79,7 @@ function productDetails(db: DatabaseSync, row: Row) {
   return {
     ...rowJson(row),
     storefrontStatus,
+    information: productInformation(row),
     images: JSON.parse(String(row.images)),
     collectionIds: db.prepare('SELECT collection_id FROM product_collections WHERE product_id = ? ORDER BY collection_id').all(Number(row.id))
       .map(link => Number(link.collection_id)),

@@ -6,6 +6,7 @@ const productionPolicy = [
   "script-src 'self' https://connect.facebook.net",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
+  "media-src 'self' https:",
   "font-src 'self'",
   "connect-src 'self' https://www.facebook.com https://connect.facebook.net",
   "object-src 'none'",

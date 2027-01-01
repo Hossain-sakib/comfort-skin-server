@@ -1,3 +1,4 @@
+import { productInformation } from './product-information.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
 import { createContactSettingsRouter, wholesaleContactMessage } from './contact-settings.ts';
@@ -9,7 +10,7 @@ type ProductRow = {
   id: number; slug: string; name: string; description: string;
   category_id: number; category_name: string; category_slug: string;
   box_sizes: string; product_type: string; fabric: string; care: string; size_guide: string;
-  highlights: string; fit_notes: string; images: string; featured: number; demo: number; preview: number;
+  information: string | null; highlights: string; fit_notes: string; images: string; featured: number; demo: number; preview: number;
 };
 type VariantRow = {
   id: number; sku: string; brand: string; color: string; size: string;
@@ -17,6 +18,11 @@ type VariantRow = {
 };
 
 function productView(db: DatabaseSync, product: ProductRow) {
+  const information = productInformation(product);
+  const textBlocks = information.filter(block => block.type === 'text');
+  const description = product.information === null ? product.description
+    : textBlocks.find(block => !block.title)?.text ?? '';
+  const sizeGuide = textBlocks.find(block => block.title.toLowerCase() === 'size guide')?.text ?? '';
   const variants = all<VariantRow>(db, `SELECT v.id, v.sku, v.brand, v.color, v.size, v.pack_size, v.price, ps.swatch_body, ps.swatch_band,
       COALESCE(SUM(CASE WHEN l.active = 1 THEN s.on_hand - s.reserved ELSE 0 END), 0) AS availability
     FROM variants v LEFT JOIN product_swatches ps ON ps.product_id = v.product_id AND ps.color = v.color LEFT JOIN stock s ON s.variant_id = v.id LEFT JOIN locations l ON l.id = s.location_id
@@ -32,12 +38,12 @@ function productView(db: DatabaseSync, product: ProductRow) {
   const packOptions = preview ? all<{ pack: number; price: number }>(db, `SELECT pack_size AS pack, MIN(price) AS price FROM variants
     WHERE product_id = ? GROUP BY pack_size ORDER BY pack_size`, product.id) : [];
   return {
-    id: product.id, slug: product.slug, name: product.name, description: product.description,
+    id: product.id, slug: product.slug, name: product.name, description, information,
     category: { id: product.category_id, name: product.category_name, slug: product.category_slug },
     boxSizes: product.box_sizes.split(',').filter(Boolean).map(Number),
     type: product.product_type, productType: product.product_type, collections, images,
     highlights: product.highlights, fitNotes: product.fit_notes,
-    material: product.fabric, fabric: product.fabric, care: product.care, sizeGuide: product.size_guide,
+    material: product.fabric, fabric: product.fabric, care: product.care, sizeGuide,
     featured: Boolean(product.featured), demo: Boolean(product.demo), preview, packOptions,
     variants: variants.map((variant) => ({
       id: variant.id, sku: variant.sku, brand: variant.brand, color: variant.color, size: variant.size,

@@ -31,6 +31,7 @@ test('production renders catalog metadata and a sitemap for published pages', as
     const request = (path) => fetch(origin + path, { headers: { Accept: 'text/html' }, signal: AbortSignal.timeout(5_000) });
     const shopResponse = await request('/shop?pack=3');
     assert.match(shopResponse.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+    assert.match(shopResponse.headers.get('content-security-policy'), /media-src 'self' https:/);
     assert.equal(shopResponse.headers.get('strict-transport-security'), 'max-age=31536000');
     assert.equal(shopResponse.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(shopResponse.headers.get('cache-control'), 'no-cache');
