@@ -8,12 +8,12 @@ import { findGroupedSlug, findPublicProduct, publicProductQuery } from './catalo
 const origin = 'https://comfortskinbd.com';
 const logo = `${origin}/brand/comfort-skin-logo.webp`;
 const home = {
-  title: 'Men’s Trunks in Bangladesh | Comfort Skin',
-  description: 'Shop men’s trunks in Bangladesh from Jockey, Tommy Hilfiger and Calvin Klein. Choose single pairs, build a three-piece box or request a wholesale quote.',
+  title: 'Comfort Skin Bangladesh | Shop the Collection',
+  description: 'Shop the Comfort Skin collection in Bangladesh. Choose a three-piece Boxer box from Jockey, Tommy Hilfiger or Calvin Klein, or request a wholesale quote.',
 };
 const pages: Record<string, { title: string; description: string }> = {
   '/': home,
-  '/shop': { title: 'Shop Men’s Trunks | Comfort Skin Bangladesh', description: 'Browse export-quality men’s trunks. Browse by category and brand.' },
+  '/shop': { title: 'Shop | Comfort Skin Bangladesh', description: 'Browse the Comfort Skin collection by category and brand.' },
   '/size-guide': { title: 'Men’s Trunk Size Guide | Comfort Skin', description: 'Measure your waist and find the right fit for your Comfort Skin order.' },
   '/wholesale': { title: 'Wholesale Men’s Trunks | Comfort Skin Bangladesh', description: 'Apply for trade pricing and request quotes on men’s trunks by size and SKU.' },
   '/privacy': { title: 'Privacy Policy | Comfort Skin', description: 'How Comfort Skin uses account, order and delivery information.' },
@@ -87,19 +87,21 @@ function getMetadata(db: DatabaseSync, path: string, production: boolean): Metad
     if (route === 'products') {
       const product = findPublicProduct(db, slug, !production);
       if (product) {
-        const description = product.description || `Explore colours and sizes for ${product.name} in Bangladesh.`;
+        const description = product.description
+          || product.information?.find(block => block.type === 'text')?.text
+          || `Shop ${product.name} at Comfort Skin in Bangladesh.`;
         const productImage = publicPhoto(product.images[0]?.url, image);
         return {
           title: `${product.name} | Comfort Skin`, description, image: productImage,
           indexable: production, missing: false, product: true,
           structuredData: [productData(product, path, description, productImage),
-            breadcrumbs([['Shop trunks', '/shop'], [product.name, path]])],
+            breadcrumbs([['Shop', '/shop'], [product.name, path]])],
         };
       }
     }
     if (route === 'collections') {
       const collection = one<{ name: string; description: string }>(db, `SELECT name, description FROM (${groups}) WHERE slug = ? LIMIT 1`, slug);
-      if (collection) return { title: `${collection.name} | Comfort Skin Bangladesh`, description: collection.description || `Browse ${collection.name} export-quality trunks in single pairs and three-piece boxes.`, image, indexable: production, missing: false, structuredData: [breadcrumbs([['Shop trunks', '/shop'], [collection.name, path]])] };
+      if (collection) return { title: `${collection.name} | Comfort Skin Bangladesh`, description: collection.description || `Browse ${collection.name} at Comfort Skin in Bangladesh.`, image, indexable: production, missing: false, structuredData: [breadcrumbs([['Shop', '/shop'], [collection.name, path]])] };
     }
     if (route === 'products' || route === 'collections') return { ...home, title: 'Page unavailable | Comfort Skin', image, indexable: false, missing: true };
   }

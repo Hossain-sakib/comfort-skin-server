@@ -64,6 +64,17 @@ test('production renders catalog metadata and a sitemap for published pages', as
     assert.equal(listedProduct.offers.price, '129.00');
     const products = await (await request('/api/products')).json();
     assert.equal(products.length, 26);
+    const legacy = products.find(product => product.slug === slug);
+    assert.ok(legacy.information.length > 0);
+    const summary = (await (await request('/api/products?view=summary')).json()).find(product => product.slug === slug);
+    assert.equal(Object.hasOwn(summary, 'information'), false);
+    assert.deepEqual(summary, Object.fromEntries(Object.entries(legacy).filter(([key]) => key !== 'information')));
+    db.prepare('UPDATE products SET information = ? WHERE slug = ?').run(JSON.stringify([
+      { type: 'text', title: 'Specifications', text: 'Information managed in the dashboard.' },
+    ]), slug);
+    const updated = await (await request(`/products/${slug}`)).text();
+    assert.match(updated, /name="description" content="Information managed in the dashboard\."/);
+    assert.equal(readGraph(updated)[1].itemListElement[1].name, 'Shop');
     const sitemap = await (await request('/sitemap.xml')).text();
     assert.match(sitemap, /<urlset /);
     assert.match(sitemap, /\/collections\/brand-calvin-klein<\/loc>/);

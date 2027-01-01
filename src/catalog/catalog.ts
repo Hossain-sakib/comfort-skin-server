@@ -17,7 +17,7 @@ type VariantRow = {
   pack_size: number; price: number; availability: number; swatch_body: string | null; swatch_band: string | null;
 };
 
-function productView(db: DatabaseSync, product: ProductRow) {
+function productView(db: DatabaseSync, product: ProductRow, summary = false) {
   const information = productInformation(product);
   const textBlocks = information.filter(block => block.type === 'text');
   const description = product.information === null ? product.description
@@ -38,7 +38,7 @@ function productView(db: DatabaseSync, product: ProductRow) {
   const packOptions = preview ? all<{ pack: number; price: number }>(db, `SELECT pack_size AS pack, MIN(price) AS price FROM variants
     WHERE product_id = ? GROUP BY pack_size ORDER BY pack_size`, product.id) : [];
   return {
-    id: product.id, slug: product.slug, name: product.name, description, information,
+    id: product.id, slug: product.slug, name: product.name, description, ...(!summary && { information }),
     category: { id: product.category_id, name: product.category_name, slug: product.category_slug },
     boxSizes: product.box_sizes.split(',').filter(Boolean).map(Number),
     type: product.product_type, productType: product.product_type, collections, images,
@@ -88,7 +88,7 @@ export function createCatalogRouter(db: DatabaseSync, includeDemoProducts: boole
   });
   router.get('/products', (req, res) => {
     const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase().slice(0, 100) : '';
-    const products = all<ProductRow>(db, publicProductQuery(includeDemoProducts) + ' ORDER BY p.featured DESC, p.id').map((row) => productView(db, row));
+    const products = all<ProductRow>(db, publicProductQuery(includeDemoProducts) + ' ORDER BY p.featured DESC, p.id').map((row) => productView(db, row, req.query.view === 'summary'));
     res.json(query ? products.filter((product) => [product.name, product.description, product.type, product.category.name,
       ...product.collections.map((collection) => collection.name), ...product.variants.flatMap((variant) => [variant.brand, variant.color, variant.sku])]
       .some((value) => value.toLowerCase().includes(query))).slice(0, 8) : products);
