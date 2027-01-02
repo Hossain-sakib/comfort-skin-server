@@ -53,10 +53,36 @@ test -f "$build/catalog-media.json"
 test -d "$storefront/catalog"
 expected=$(grep -oE '/assets/index-[^"]+\.js' "$storefront/index.html")
 test -f "$storefront$expected"
-if ! cmp -s "$build/package-lock.json" "$app/package-lock.json"; then
-  echo 'Server dependencies differ. Publish stopped before changing the app.' >&2
-  exit 1
-fi
+# Build tooling may change while the hosting app keeps the same installed runtime packages.
+node --input-type=commonjs - "$build/package-lock.json" "$app/package-lock.json" <<'NODE'
+const { readFileSync } = require('node:fs');
+const { isDeepStrictEqual } = require('node:util');
+
+function runtimeLock(file) {
+  const lock = JSON.parse(readFileSync(file, 'utf8'));
+  const root = lock.packages?.[''];
+  if (![2, 3].includes(lock.lockfileVersion) || !root) {
+    throw new Error('The server lockfile format is unsupported.');
+  }
+
+  return {
+    dependencies: root.dependencies ?? {},
+    optionalDependencies: root.optionalDependencies ?? {},
+    peerDependencies: root.peerDependencies ?? {},
+    packages: Object.fromEntries(Object.entries(lock.packages).filter(([path, entry]) => path && entry.dev !== true)),
+  };
+}
+
+try {
+  const [release, installed] = process.argv.slice(2).map(runtimeLock);
+  if (!isDeepStrictEqual(release, installed)) {
+    throw new Error('Production dependencies differ. Update the hosting app dependencies before publishing.');
+  }
+} catch (error) {
+  console.error(error.message + ' Publish stopped before changing the app.');
+  process.exitCode = 1;
+}
+NODE
 
 backup_dir="$app/backups"
 mkdir -p "$backup_dir"

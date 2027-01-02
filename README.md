@@ -74,7 +74,7 @@ Use `npm run build` then `npm start` for the compiled API. Startup applies unapp
 
 ## Same-origin hosting with Passenger
 
-For an existing installation, run `bash update-existing.sh --source <server-commit> <client-commit>` with Node.js 24, then restart the Node.js app in Hostnin. The script builds from the two pinned source releases and checks the installed server lockfile before publishing.
+For an existing installation, run `bash update-existing.sh --source <server-commit> <client-commit>` with Node.js 24, then restart the Node.js app in Hostnin. The script builds from the two pinned source releases and checks that the hosting lockfile matches the release’s production dependencies before publishing. Development-only lockfile changes are handled by the staging build.
 
 For a fresh installation, build this repository and the client repository with Node.js 24. In the dedicated Comfort Skin application root, place `passenger.cjs`, `package.json`, `package-lock.json`, `migrations/`, and the compiled server `dist/`. Copy the contents of the client `dist/` into `storefront/`. In the hosting panel, use Node.js 24, production mode, the Comfort Skin domain root as the URL, and `passenger.cjs` as the startup file. Install runtime dependencies with `npm ci --omit=dev`.
 
