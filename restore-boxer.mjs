@@ -1,3 +1,5 @@
+import console from "node:console";
+import process from "node:process";
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
