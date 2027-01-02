@@ -1,6 +1,6 @@
 import { imageSource, productInformation, productInformationInput } from '../catalog/product-information.ts'
 import { saveVariantPhoto, variantPhotos } from '../catalog/variant-photo.ts'
-import { fillNamedSwatch, generateVariants, generationInput } from './variant-generator.ts'
+import { fillNamedSwatch, generatePhotoVariants, generateVariants, generationInput, photoVariantInput } from './variant-generator.ts'
 import { Router } from 'express'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { z } from 'zod'
@@ -35,7 +35,7 @@ const productInput = categoryInput.extend({
   demo: z.boolean().default(false),
   collectionIds: z.array(id).max(30).default([]),
 })
-const productWithVariantSetup = productInput.extend({ variantSetup: generationInput.optional() })
+const productWithVariantSetup = productInput.extend({ variantSetup: generationInput.optional(), photoVariantSetup: photoVariantInput.optional(), autoSlug: z.boolean().optional() })
 const hexSwatch = z.string().trim().regex(/^#[0-9a-f]{6}$/i, 'Use a six-digit hex colour.').nullable().optional()
 const variantInput = z.object({
   productId: id, sku, color: shortText, brand: optionalText, size: shortText, swatchBody: hexSwatch, swatchBand: hexSwatch,
@@ -251,7 +251,15 @@ export function createBackofficeRouter(db: DatabaseSync) {
       return transaction(db, () => {
         const existing = entityId ? record(db, table, entityId) : null
         if (table === 'variants' && existing?.removed) throw new HttpError(404, 'Variant not found')
-        const { collectionIds, swatchBody, swatchBand, variantSetup, image, ...values } = data
+        const { collectionIds, swatchBody, swatchBand, variantSetup, photoVariantSetup, autoSlug, image, ...values } = data
+        if (table === 'products' && !entityId && autoSlug) {
+          const base = String(values.slug)
+          const taken = db.prepare('SELECT 1 FROM products WHERE slug = ?')
+          for (let serial = 2; taken.get(String(values.slug)); serial++) {
+            const suffix = `-${serial}`
+            values.slug = base.slice(0, 100 - suffix.length).replace(/-+$/, '') + suffix
+          }
+        }
         if (table === 'products' && existing?.slug === 'boxer' && values.slug && values.slug !== 'boxer') {
           throw new HttpError(409, 'The Boxer product URL is fixed.')
         }
@@ -289,6 +297,9 @@ export function createBackofficeRouter(db: DatabaseSync) {
         }
         if (table === 'products' && variantSetup) {
           generateVariants(db, saved, actorId, generationInput.parse(variantSetup))
+        }
+        if (table === 'products' && photoVariantSetup) {
+          generatePhotoVariants(db, saved, actorId, photoVariantInput.parse(photoVariantSetup))
         }
         if (table === 'variants' && (swatchBody !== undefined || swatchBand !== undefined)) {
           const variant = record(db, table, saved)
@@ -342,7 +353,7 @@ export function createBackofficeRouter(db: DatabaseSync) {
       res.json(output(row))
     })
     function authorizeVariantSetup(data: Record<string, unknown>, role: string) {
-      if (data.variantSetup && !['admin', 'inventory'].includes(role)) {
+      if ((data.variantSetup || data.photoVariantSetup) && !['admin', 'inventory'].includes(role)) {
         throw new HttpError(403, 'You do not have access to create variants.')
       }
     }
