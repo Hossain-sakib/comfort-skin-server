@@ -29,7 +29,7 @@ const discountCode = z.string().trim().max(40).transform((code) => code.toUpperC
 
 const mixedPacks = z.array(z.object({ variantIds: z.array(id).min(2).max(12), quantity: z.number().int().min(1).max(99) })).max(33).optional();
 
-const quoteInput = z.object({ items, discountCode, shippingMethodId: shippingMethodId.optional() });
+const quoteInput = z.object({ items, discountCode, shippingMethodId: shippingMethodId.optional(), district: field.optional() });
 const orderInput = z.object({
   items,
   customer: z.object({ name: field, phone, email }),
@@ -138,7 +138,7 @@ function priceOrder(db: DatabaseSync, lines: ReturnType<typeof prepareLines>, sh
 function quoteCheckout(db: DatabaseSync, input: z.output<typeof quoteInput>, config: Config) {
   return transaction(db, () => {
     const lines = prepareLines(db, input.items, 'retail', config.environment !== 'production');
-    const { subtotal, reduction, shipping, total } = priceOrder(db, lines, checkoutShippingMethod(db, config.shippingFee, input.shippingMethodId).fee, input.discountCode);
+    const { subtotal, reduction, shipping, total } = priceOrder(db, lines, checkoutShippingMethod(db, config.shippingFee, input.shippingMethodId, input.district).fee, input.discountCode);
     const now = Date.now();
     for (const line of lines) verifyCheckoutStock(db, line.variantId, line.quantity, now);
     return {
@@ -206,7 +206,7 @@ export function placeOrder(db: DatabaseSync, options: {
       return `${quantity} × ${pieces.length}-piece box, ${first.product_name}, ${first.size} — ${pieces.map(piece => piece.color).join(' / ')}`;
     }).join('\n');
     const codeForPricing = channel === 'retail' && !options.exchangeFor ? input.discountCode : undefined;
-    const delivery = options.enforceCheckoutPaymentSettings ? checkoutShippingMethod(db, settings.shippingFee, input.shippingMethodId) : undefined;
+    const delivery = options.enforceCheckoutPaymentSettings ? checkoutShippingMethod(db, settings.shippingFee, input.shippingMethodId, input.address.district) : undefined;
     const { subtotal, discount, reduction, shipping, total } = priceOrder(db, lines, options.exchangeFor ? 0 : delivery?.fee ?? settings.shippingFee, codeForPricing);
     if (options.expectedTotal !== undefined && options.expectedTotal !== total) {
       throw new HttpError(409, 'Your order total changed. Review the updated total before placing your order.');

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { imageSource, productInformation, productInformationInput } from '../catalog/product-information.ts'
 import { saveVariantPhoto, variantPhotos } from '../catalog/variant-photo.ts'
 import { fillNamedSwatch, generatePhotoVariants, generateVariants, generationInput, photoVariantInput } from './variant-generator.ts'
@@ -79,6 +80,7 @@ function productDetails(db: DatabaseSync, row: Row) {
     : availability.hasVariant ? 'Published' : availability.hasPreview ? 'Preview' : 'No active variants'
   return {
     ...rowJson(row),
+    id: Number(row.id),
     storefrontStatus,
     information: productInformation(row),
     images: JSON.parse(String(row.images)),
@@ -360,8 +362,27 @@ export function createBackofficeRouter(db: DatabaseSync) {
     const writeSchema = table === 'products' ? productWithVariantSetup : schema
     router.post(`/admin/${route}`, write, (req, res) => {
       const data = writeSchema.parse(req.body)
-      authorizeVariantSetup(data, req.user!.role)
-      res.status(201).json(save(data, req.user!.id))
+      const actor = req.user!
+      authorizeVariantSetup(data, actor.role)
+      if (table !== 'products' || !req.get('Idempotency-Key')) {
+        res.status(201).json(save(data, actor.id))
+        return
+      }
+      const key = requestKey(req)
+      const fingerprint = createHash('sha256').update(JSON.stringify(data)).digest('hex')
+      const result = transaction(db, () => {
+        const previous = db.prepare('SELECT fingerprint, product_id FROM product_create_requests WHERE actor_id = ? AND request_key = ?')
+          .get(actor.id, key)
+        if (previous) {
+          if (previous.fingerprint !== fingerprint) throw new HttpError(409, 'This product upload key was already used for different details.')
+          return productDetails(db, record(db, 'products', Number(previous.product_id)))
+        }
+        const product = save(data, actor.id)
+        run(db, 'INSERT INTO product_create_requests (actor_id, request_key, fingerprint, product_id) VALUES (?, ?, ?, ?)',
+          actor.id, key, fingerprint, Number(product.id))
+        return product
+      })
+      res.status(201).json(result)
     })
     {
       const bulkSchemas = {

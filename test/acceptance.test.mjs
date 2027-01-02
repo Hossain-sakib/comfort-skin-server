@@ -445,6 +445,33 @@ async function verify(origin) {
   assert.deepEqual(linked, { deleted: [], blocked: [{ sku: disposable.sku, reason: 'Linked order, stock history, or catalog record' }] });
   assert.equal((await stock(replacement.id)).onHand, 0);
   console.log('PASS variant removal hides catalog and inventory rows while preserving the stock ledger');
+  const uploadKey = key();
+  const upload = {
+    name: 'Photo upload QA', slug: 'photo-upload-qa', autoSlug: true, categoryId: essential.category.id, active: true,
+    photoVariantSetup: { locationId: warehouse.id, groups: [{
+      colour: 'QA Navy', swatch: '#111133', photos: ['/catalog/qa-navy.webp'], price: 10000,
+      sizes: [{ size: 'One size', quantity: 2 }],
+    }] },
+  };
+  const saved = await post(admin, '/admin/products', upload, { status: 201, idempotencyKey: uploadKey });
+  const retry = await post(admin, '/admin/products', upload, { status: 201, idempotencyKey: uploadKey });
+  assert.equal(retry.id, saved.id);
+  await post(admin, '/admin/products', { ...upload, name: 'Changed upload' }, { status: 409, idempotencyKey: uploadKey });
+  const published = await guest('/products/photo-upload-qa');
+  assert.equal(published.variants.length, 1);
+  assert.equal(published.variants[0].availability, 2);
+  assert.equal(published.images[0].url, '/catalog/qa-navy.webp');
+  assert.equal((await admin('/admin/products')).filter(product => product.name === upload.name).length, 1);
+  console.log('PASS retrying a photo upload preserves one product, SKU, gallery, and opening stock');
+  const scoped = await admin('/admin/shipping-methods/new', { method: 'PUT', body: {
+    name: 'Outside Dhaka QA', fee: 12000, active: true, coverage: 'outside_dhaka',
+  } });
+  const quoteRequest = { items: [{ variantId: published.variants[0].id, quantity: 1 }], shippingMethodId: scoped.id };
+  await post(guest, '/checkout/quote', { ...quoteRequest, district: 'Dhaka' }, { status: 409 });
+  const scopedQuote = await post(guest, '/checkout/quote', { ...quoteRequest, district: 'Gazipur' });
+  assert.equal(scopedQuote.shipping, 12000);
+  assert.equal(scoped.coverage, 'outside_dhaka');
+  console.log('PASS delivery coverage rejects mismatched districts and applies the configured rate');
 
 }
 
