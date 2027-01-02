@@ -408,6 +408,10 @@ async function verify(origin) {
   }
   await post(guest, '/admin/variants/remove', { ids: [second.id] }, { status: 401 });
   const beforeRemoval = await admin('/admin/stock-movements');
+  const summaryBeforeRemoval = await admin('/admin/dashboard');
+  const inventoryBeforeRemoval = await admin('/admin/inventory');
+  const removedOnHand = inventoryBeforeRemoval.filter(row => row.variantId === second.id).reduce((sum, row) => sum + row.onHand, 0);
+  assert.ok(removedOnHand > 0);
   assert.ok(beforeRemoval.some(movement => movement.variantId === second.id));
   for (let attempt = 0; attempt < 2; attempt++) {
     assert.deepEqual(await post(admin, '/admin/variants/remove', { ids: [second.id] }), { removed: 1 });
@@ -415,6 +419,10 @@ async function verify(origin) {
   assert.ok(!(await admin('/admin/variants')).some(variant => variant.id === second.id));
   assert.ok(!(await admin('/admin/variants?productId=' + everyday.id)).some(variant => variant.id === second.id));
   assert.ok(!(await admin('/admin/inventory')).some(row => row.variantId === second.id));
+  assert.ok(!(await admin('/admin/reports/inventory')).some(row => row.variantId === second.id));
+  const summaryAfterRemoval = await admin('/admin/dashboard');
+  assert.equal(summaryAfterRemoval.unitsOnHand, summaryBeforeRemoval.unitsOnHand - removedOnHand);
+  assert.equal(summaryAfterRemoval.removedUnitsOnHand, removedOnHand);
   assert.ok(!(await guest('/products/everyday-boxer-brief')).variants.some(variant => variant.id === second.id));
   assert.deepEqual(await admin('/admin/stock-movements'), beforeRemoval);
   console.log('PASS variant removal hides catalog and inventory rows while preserving the stock ledger');

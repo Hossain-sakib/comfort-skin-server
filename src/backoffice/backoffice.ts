@@ -128,6 +128,7 @@ const inventorySql = `
   FROM stock s JOIN variants v ON v.id = s.variant_id
   JOIN products p ON p.id = v.product_id JOIN locations l ON l.id = s.location_id
 `
+const currentInventorySql = inventorySql + ' WHERE v.removed = 0 ORDER BY p.name, v.sku, l.name'
 const movementSql = `
   SELECT m.*, v.sku, l.name AS location, u.name AS actor
   FROM stock_movements m JOIN variants v ON v.id = m.variant_id
@@ -141,7 +142,7 @@ const paidSql = `
 `
 const reportSql = {
   sales: paidSql + ' GROUP BY o.id ORDER BY o.id DESC',
-  inventory: inventorySql + ' ORDER BY p.name, v.sku, l.name',
+  inventory: currentInventorySql,
   wholesale: paidSql + " WHERE o.channel = 'wholesale' GROUP BY o.id ORDER BY o.id DESC",
   // A refund reduces net collection without recreating the original debt.
   receivables: paidSql + " WHERE o.payment_status = 'pending' AND o.status NOT IN ('cancelled','expired','returned') GROUP BY o.id HAVING o.total > paid ORDER BY o.id DESC",
@@ -435,7 +436,7 @@ export function createBackofficeRouter(db: DatabaseSync) {
   })
 
   router.get('/admin/inventory', stockReaders, (_req, res) => {
-    res.json(db.prepare(inventorySql + ' WHERE v.removed = 0 ORDER BY p.name, v.sku, l.name').all().map(rowJson))
+    res.json(db.prepare(currentInventorySql).all().map(rowJson))
   })
   router.get('/admin/low-stock', stockReaders, (_req, res) => {
     res.json(db.prepare(`
@@ -580,9 +581,17 @@ export function createBackofficeRouter(db: DatabaseSync) {
       summary.receivables = db.prepare(reportSql.receivables).all().reduce((sum, row) => sum + Number(row.total) - Number(row.paid), 0)
     }
     if (['admin', 'inventory'].includes(role)) {
-      const inventory = db.prepare('SELECT SUM(on_hand) AS on_hand, SUM(reserved) AS reserved FROM stock').get()!
-      summary.unitsOnHand = Number(inventory.on_hand ?? 0)
-      summary.unitsReserved = Number(inventory.reserved ?? 0)
+      const balances = db.prepare(`
+        SELECT v.removed AS removed, SUM(s.on_hand) AS on_hand, SUM(s.reserved) AS reserved
+        FROM stock s JOIN variants v ON v.id = s.variant_id
+        GROUP BY v.removed
+      `).all()
+      const inventory = balances.find(row => row.removed === 0)
+      const removed = balances.find(row => row.removed === 1)
+      summary.unitsOnHand = Number(inventory?.on_hand ?? 0)
+      summary.unitsReserved = Number(inventory?.reserved ?? 0)
+      if (removed?.on_hand) summary.removedUnitsOnHand = Number(removed.on_hand)
+      if (removed?.reserved) summary.removedUnitsReserved = Number(removed.reserved)
       summary.openPurchaseOrders = Number(db.prepare("SELECT COUNT(*) AS count FROM purchase_orders WHERE status IN ('open','partial')").get()!.count)
     }
     if (['admin', 'marketing'].includes(role)) {
