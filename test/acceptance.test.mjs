@@ -425,6 +425,25 @@ async function verify(origin) {
   assert.equal(summaryAfterRemoval.removedUnitsOnHand, removedOnHand);
   assert.ok(!(await guest('/products/everyday-boxer-brief')).variants.some(variant => variant.id === second.id));
   assert.deepEqual(await admin('/admin/stock-movements'), beforeRemoval);
+  const disposable = { productId: everyday.id, sku: 'QA-PERMANENT-DELETE', color: 'Test colour', size: 'Test size', price: 49900, active: false };
+  const unused = await post(admin, '/admin/variants', disposable, { status: 201 });
+  await post(admin, '/admin/variants/remove', { ids: [unused.id] });
+  assert.ok((await admin('/admin/variants?removed=1')).some(variant => variant.id === unused.id));
+  await post(guest, '/admin/variants/permanent-delete', { ids: [unused.id] }, { status: 401 });
+  const deletion = await post(admin, '/admin/variants/permanent-delete', { ids: [second.id, unused.id] });
+  assert.deepEqual(deletion.deleted, [unused.id]);
+  assert.equal(deletion.blocked[0].sku, second.sku);
+  assert.equal((await admin('/admin/variants?removed=1')).some(variant => variant.id === unused.id), false);
+  const replacement = await post(admin, '/admin/variants', disposable, { status: 201 });
+  assert.ok(replacement.id > unused.id);
+  for (const delta of [1, -1]) {
+    await post(inventory, '/admin/inventory/adjust', {
+      variantId: replacement.id, locationId: warehouse.id, delta, reason: 'Permanent deletion history check',
+    }, { idempotencyKey: key() });
+  }
+  const linked = await post(admin, '/admin/variants/permanent-delete', { ids: [replacement.id] });
+  assert.deepEqual(linked, { deleted: [], blocked: [{ sku: disposable.sku, reason: 'Linked order, stock history, or catalog record' }] });
+  assert.equal((await stock(replacement.id)).onHand, 0);
   console.log('PASS variant removal hides catalog and inventory rows while preserving the stock ledger');
 
 }

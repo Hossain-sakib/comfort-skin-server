@@ -197,6 +197,39 @@ export function createBackofficeRouter(db: DatabaseSync) {
     res.json({ removed })
   })
 
+  router.post('/admin/variants/permanent-delete', inventoryStaff, (req, res) => {
+    const { ids } = z.object({ ids: z.array(id).min(1).max(1000) }).parse(req.body)
+    const result = transaction(db, () => {
+      const deleted: number[] = []
+      const blocked: { sku: string; reason: string }[] = []
+      const hasStock = db.prepare('SELECT 1 FROM stock WHERE variant_id = ? AND (on_hand > 0 OR reserved > 0)')
+      const removeBalance = db.prepare('DELETE FROM stock WHERE variant_id = ?')
+      const removeVariant = db.prepare('DELETE FROM variants WHERE id = ?')
+      for (const variantId of new Set(ids)) {
+        const variant = db.prepare('SELECT sku FROM variants WHERE id = ?').get(variantId)
+        if (!variant) continue
+        const sku = String(variant.sku)
+        if (hasStock.get(variantId)) {
+          blocked.push({ sku, reason: 'Stock on hand or reserved' })
+          continue
+        }
+        try {
+          transaction(db, () => {
+            removeBalance.run(variantId)
+            removeVariant.run(variantId)
+            audit(db, { actorId: req.user!.id, action: 'permanent_delete', entity: 'variants', entityId: variantId, details: { sku } })
+          })
+          deleted.push(variantId)
+        } catch (error) {
+          if (!(error instanceof Error) || !error.message.includes('FOREIGN KEY constraint failed')) throw error
+          blocked.push({ sku, reason: 'Linked order, stock history, or catalog record' })
+        }
+      }
+      return { deleted, blocked }
+    })
+    res.json(result)
+  })
+
   const resourceRoutes = [
     { route: 'categories', table: 'categories', schema: categoryInput, read: catalogStaff, write: catalogStaff },
     { route: 'collections', table: 'collections', schema: categoryInput, read: catalogStaff, write: catalogStaff },
@@ -281,10 +314,12 @@ export function createBackofficeRouter(db: DatabaseSync) {
     router.get(`/admin/${route}`, read, (req, res) => {
       if (table === 'variants') {
         const productId = req.query.productId === undefined ? null : id.parse(req.query.productId)
+        const removed = req.query.removed === '1'
+        if (removed && !['admin', 'inventory'].includes(req.user!.role)) throw new HttpError(403, 'Not permitted to view removed variants')
         const rows = db.prepare(`SELECT v.*, ps.product_id AS swatch_product_id, ps.swatch_body, ps.swatch_band
           FROM variants v LEFT JOIN product_swatches ps ON ps.product_id = v.product_id AND ps.color = v.color
-          WHERE v.removed = 0 AND ${productId === null ? 'v.product_id NOT IN (SELECT source_product_id FROM catalog_group_members)' : 'v.product_id = ?'}
-          ORDER BY v.id DESC`).all(...(productId === null ? [] : [productId]))
+          WHERE v.removed = ? AND ${productId === null ? 'v.product_id NOT IN (SELECT source_product_id FROM catalog_group_members)' : 'v.product_id = ?'}
+          ORDER BY v.id DESC`).all(Number(removed), ...(productId === null ? [] : [productId]))
         const photosByProduct = new Map<number, Map<string, string>>()
         return res.json(rows.map(row => {
           const id = Number(row.product_id)
