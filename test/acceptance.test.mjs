@@ -406,6 +406,19 @@ async function verify(origin) {
     assert.equal(boxOrder.subtotal, second.price * pack);
     await post(orders, orderPath(boxOrder.id, 'status'), { status: 'cancelled' });
   }
+  await post(guest, '/admin/variants/remove', { ids: [second.id] }, { status: 401 });
+  const beforeRemoval = await admin('/admin/stock-movements');
+  assert.ok(beforeRemoval.some(movement => movement.variantId === second.id));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual(await post(admin, '/admin/variants/remove', { ids: [second.id] }), { removed: 1 });
+  }
+  assert.ok(!(await admin('/admin/variants')).some(variant => variant.id === second.id));
+  assert.ok(!(await admin('/admin/variants?productId=' + everyday.id)).some(variant => variant.id === second.id));
+  assert.ok(!(await admin('/admin/inventory')).some(row => row.variantId === second.id));
+  assert.ok(!(await guest('/products/everyday-boxer-brief')).variants.some(variant => variant.id === second.id));
+  assert.deepEqual(await admin('/admin/stock-movements'), beforeRemoval);
+  console.log('PASS variant removal hides catalog and inventory rows while preserving the stock ledger');
+
 }
 
 const dataDir = await mkdtemp(join(tmpdir(), 'comfort-skin-api-'));

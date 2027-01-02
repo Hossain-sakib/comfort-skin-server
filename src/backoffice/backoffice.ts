@@ -180,6 +180,22 @@ export function createBackofficeRouter(db: DatabaseSync) {
   router.post('/admin/products/publish-catalog-preview', inventoryStaff, (req, res) => {
     res.json(publishCatalogPreview(db, req.user!.id))
   })
+  router.post('/admin/variants/remove', inventoryStaff, (req, res) => {
+    const { ids } = z.object({ ids: z.array(id).min(1).max(1000) }).parse(req.body)
+    const selected = [...new Set(ids)]
+    const removed = transaction(db, () => {
+      const update = db.prepare('UPDATE variants SET active = 0, removed = 1 WHERE id = ? AND removed = 0')
+      for (const variantId of selected) {
+        record(db, 'variants', variantId)
+        if (update.run(variantId).changes) {
+          audit(db, { actorId: req.user!.id, action: 'remove', entity: 'variants', entityId: variantId })
+        }
+      }
+      return selected.length
+    })
+    res.json({ removed })
+  })
+
   const resourceRoutes = [
     { route: 'categories', table: 'categories', schema: categoryInput, read: catalogStaff, write: catalogStaff },
     { route: 'collections', table: 'collections', schema: categoryInput, read: catalogStaff, write: catalogStaff },
@@ -200,6 +216,7 @@ export function createBackofficeRouter(db: DatabaseSync) {
     function save(data: Record<string, unknown>, actorId: number, entityId?: number) {
       return transaction(db, () => {
         const existing = entityId ? record(db, table, entityId) : null
+        if (table === 'variants' && existing?.removed) throw new HttpError(404, 'Variant not found')
         const { collectionIds, swatchBody, swatchBand, variantSetup, image, ...values } = data
         if (table === 'products' && existing?.slug === 'boxer' && values.slug && values.slug !== 'boxer') {
           throw new HttpError(409, 'The Boxer product URL is fixed.')
@@ -265,7 +282,7 @@ export function createBackofficeRouter(db: DatabaseSync) {
         const productId = req.query.productId === undefined ? null : id.parse(req.query.productId)
         const rows = db.prepare(`SELECT v.*, ps.product_id AS swatch_product_id, ps.swatch_body, ps.swatch_band
           FROM variants v LEFT JOIN product_swatches ps ON ps.product_id = v.product_id AND ps.color = v.color
-          WHERE ${productId === null ? 'v.product_id NOT IN (SELECT source_product_id FROM catalog_group_members)' : 'v.product_id = ?'}
+          WHERE v.removed = 0 AND ${productId === null ? 'v.product_id NOT IN (SELECT source_product_id FROM catalog_group_members)' : 'v.product_id = ?'}
           ORDER BY v.id DESC`).all(...(productId === null ? [] : [productId]))
         const photosByProduct = new Map<number, Map<string, string>>()
         return res.json(rows.map(row => {
@@ -284,7 +301,9 @@ export function createBackofficeRouter(db: DatabaseSync) {
       res.json(db.prepare(`SELECT * FROM ${table}${visible} ORDER BY id DESC`).all().map(output))
     })
     router.get(`/admin/${route}/:id`, read, (req, res) => {
-      res.json(output(record(db, table, id.parse(req.params.id))))
+      const row = record(db, table, id.parse(req.params.id))
+      if (table === 'variants' && row.removed) throw new HttpError(404, 'Variant not found')
+      res.json(output(row))
     })
     function authorizeVariantSetup(data: Record<string, unknown>, role: string) {
       if (data.variantSetup && !['admin', 'inventory'].includes(role)) {
@@ -416,7 +435,7 @@ export function createBackofficeRouter(db: DatabaseSync) {
   })
 
   router.get('/admin/inventory', stockReaders, (_req, res) => {
-    res.json(db.prepare(inventorySql + ' ORDER BY p.name, v.sku, l.name').all().map(rowJson))
+    res.json(db.prepare(inventorySql + ' WHERE v.removed = 0 ORDER BY p.name, v.sku, l.name').all().map(rowJson))
   })
   router.get('/admin/low-stock', stockReaders, (_req, res) => {
     res.json(db.prepare(`

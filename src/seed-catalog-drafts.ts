@@ -142,7 +142,7 @@ function allocateOpeningSizes(db: DatabaseSync, productId: number, actorId?: num
     const balances = all<{ location_id: number; on_hand: number }>(db, 'SELECT location_id, on_hand FROM stock WHERE variant_id = ?', variant.id);
     const sizes = launchSizes.map((size, index) => {
       if (index === 0) {
-        run(db, 'UPDATE variants SET size = ?, active = 1 WHERE id = ?', size, variant.id);
+        run(db, 'UPDATE variants SET size = ?, active = 1 WHERE id = ? AND removed = 0', size, variant.id);
         return variant.id;
       }
       const id = Number(run(db, `INSERT INTO variants (product_id, sku, color, size, pack_size, price, active)
